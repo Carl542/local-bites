@@ -6,4 +6,26 @@ npm-debug.log*
 
 playwright-report/
 test-results/
+tests/preview-build-*/
 playwright/.cache/
+
+# Private configuration, sensitive evidence and local recovery
+.env.*
+!.env.example
+**/.recovery/
+**/*recovery-snapshot*
+**/*.gpg
+**/*.pgp
+**/*.dump
+**/*.backup
+**/*.key
+**/*.pem
+docs/evidence/
+docs/**/*.zip
+docs/**/*.pdf
+docs/**/*.docx
+docs/CS490-*/
+*.log
+
+# Supabase CLI local linkage cache
+supabase/.temp/

@@ -5,7 +5,7 @@
   // Configuration and application state
   // ---------------------------------------------------------------------------
 
-  const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+  const real = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY,{auth:{storageKey:"localbites-preview",detectSessionInUrl:false}}); let db=real;
   const PRODUCT_IMAGE_BUCKET = "product-images";
   const EMPTY_IMAGE =
     "https://placehold.co/500x500/e8f5eb/056532?text=Fresh+Produce";
@@ -681,7 +681,7 @@
         return;
       }
 
-      const profile = await ensureProfile(response.data.user, state.selectedRole);
+      db=await selectWorkspace(real,response.data.user); const profile = await ensureProfile(response.data.user, state.selectedRole);
 
       if (profile.role !== state.selectedRole) {
         await db.auth.signOut();
@@ -690,6 +690,7 @@
 
       state.currentUser = response.data.user;
       state.currentProfile = profile;
+      if (await enterTestPortal()) return;
       state.currentFarm =
         state.selectedRole === "seller" || profile.role === "seller"
           ? await ensureSellerFarm(response.data.user, profile)
@@ -715,7 +716,10 @@
   }
 
   async function logout() {
-    await db.auth.signOut();
+    document.getElementById("payment-result")?.remove();
+    checkoutToken = null;
+    await db.auth.signOut(); db=real; localBuyer=false; configurePayments(false);
+    if (testPortal) { location.replace(appUrl("index.html")); return; }
     state.currentUser = null;
     state.currentProfile = null;
     state.currentFarm = null;
@@ -1182,10 +1186,11 @@
   function buyerProductCard(product) {
     const stock = Number(product.available_quantity) || 0;
     const unit = product.unit || "kg";
+    const stockUnit = /^items?$/i.test(unit) ? (stock === 1 ? "item" : "items") : unit;
     return `<article class="product" data-product-id="${product.id}" data-product-stock="${stock}">
       <div class="product-img"><img src="${safeImageUrl(product.image_url)}" alt="${escapeHtml(product.name)}" loading="lazy" decoding="async"><span>Fresh</span></div>
-      <div class="product-copy"><h3>${escapeHtml(product.name)}</h3><p>${escapeHtml(product.farms?.farm_name || "Local partner farm")}</p><div class="price">${formatMoney(product.price)} <small>/ ${escapeHtml(unit)}</small></div><span class="stock-badge ${stock <= 0 ? "sold" : ""}">${stock > 0 ? `${stock} ${escapeHtml(unit)} available` : "SOLD OUT"}</span></div>
-      <div class="product-actions"><div class="product-quantity"><button type="button" data-product-qty="decrease" aria-label="Decrease quantity">−</button><b>1</b><button type="button" data-product-qty="increase" aria-label="Increase quantity">+</button></div><button class="add" type="button" ${stock <= 0 ? "disabled" : ""}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h2l2 11h11l2-8H6M9 20h.01M17 20h.01"/></svg> Add to Cart</button></div>
+      <div class="product-copy"><h3>${escapeHtml(product.name)}</h3><p>${escapeHtml(product.farms?.farm_name || "Local partner farm")}</p><div class="price">${formatMoney(product.price)} <small>/ ${escapeHtml(unit)}</small></div><span class="stock-badge ${stock <= 0 ? "sold" : ""}">${stock > 0 ? `${stock} ${escapeHtml(stockUnit)} available` : "SOLD OUT"}</span></div>
+      <div class="product-actions"><div class="product-quantity"><button type="button" data-product-qty="decrease" aria-label="Decrease quantity">−</button><b>1</b><button type="button" data-product-qty="increase" aria-label="Increase quantity">+</button></div><button class="add" type="button" ${stock <= 0 ? "disabled" : ""}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h2l2 11h11l2-8H6M9 20h.01M17 20h.01"/></svg><span>Add to Cart</span></button></div>
     </article>`;
   }
 
@@ -1339,11 +1344,12 @@
   // ---------------------------------------------------------------------------
 
   function getCartTotal() {
-    const total = state.cart.reduce(
-      (total, item) => total + item.unitPrice * item.quantity,
-      0,
-    );
-    return Math.round((total + Number.EPSILON) * 100) / 100;
+    // Match the database's line-by-line centavo rounding, including fractional kg.
+    return state.cart.reduce((sum, item) => {
+      const cents = Math.round(item.unitPrice * 100);
+      const units = Math.round(item.quantity * 100);
+      return sum + Math.round(cents * units / 100);
+    }, 0) / 100;
   }
 
   let cartReturnFocus = null;
@@ -1468,7 +1474,185 @@
   // Checkout and buyer order history
   // ---------------------------------------------------------------------------
 
+  const TEST_LABEL = "TEST — No funds collected. No real fulfillment.";
+  let testPortal = null;
+  // The local adapter grants this capability after checking its synthetic membership.
+  let localBuyer = false;
+  const stripeInput = dom.checkoutForm.querySelector('[value="stripe"]');
+  const cashInput = dom.checkoutForm.querySelector('[value="cash_on_delivery"]');
+  function configurePayments(test) {
+    stripeInput.disabled = !(test || localBuyer);
+    stripeInput.closest("label").hidden = stripeInput.disabled;
+    dom.checkoutForm.classList.toggle("unified-preview", localBuyer && !test);
+    if (localBuyer && !test) {
+      stripeInput.closest("label").querySelector("small").textContent = "Stripe Sandbox · Test mode";
+      dom.checkoutForm.querySelector(".test-notice").textContent = "TEST — No funds collected. No real fulfillment.";
+    }
+    cashInput.disabled = test;
+    cashInput.checked = !test;
+    stripeInput.checked = test;
+    dom.checkoutForm.classList.toggle("test-checkout", test);
+    dom.checkoutForm.querySelector(".place-order span").textContent = test ? "Proceed to Secure Payment" : "Place Order";
+  }
+  configurePayments(false);
+
+  async function loadTestPortal() {
+    const {data,error} = await db.rpc("stripe_test_portal");
+    // Keep COD available when the pilot migration has not been installed.
+    if (error && error.code !== "PGRST202") throw new Error("Unable to verify account access. Please retry.");
+    return data?.member ? data : null;
+  }
+
+  async function enterTestPortal() {
+    // The protected profile projection has already checked membership via auth.uid().
+    localBuyer = db!==real && state.currentProfile?.role === 'buyer';
+    document.querySelector('#seller-image-drop').closest('label').style.display=db===real?'':'none';
+    const ready=localBuyer && await db.stripeReady();
+    configurePayments(false);
+    if(!ready){
+      stripeInput.disabled=true;
+      stripeInput.closest('label').hidden=true;
+      dom.checkoutForm.classList.remove('unified-preview');
+    }
+    return false;
+  }
+
+  async function refreshTestPortal() {
+    const actor = state.currentUser?.id;
+    try {
+      const portal = await loadTestPortal();
+      if (!testPortal || state.currentUser?.id !== actor) return;
+      testPortal = portal || {disabled:true};
+      paintTestPortal();
+    } catch {
+      showToast("Test status unavailable. Refresh before retrying.");
+    }
+  }
+
+  function paintTestPortal() {
+    const {disabled,kind,enabled,basket=[],history=[]} = testPortal;
+    const summary = $("#test-summary"), list = $("#test-history");
+    summary.replaceChildren();
+    list.replaceChildren();
+    document.getElementById("payment-result")?.remove();
+    state.cart = [];
+    if (disabled) {
+      summary.textContent = "Test access is disabled.";
+      return;
+    }
+    const pending = history.find(row => row.status === "pending");
+    if (kind === "buyer") {
+      state.cart = basket.map(item => ({
+        productId:item.sku, name:item.name, farmName:item.farm, unit:item.unit,
+        imageUrl:appUrl("assets/category-vegetables-v2.png"), quantity:Number(item.qty), unitPrice:item.cents/100
+      }));
+      summary.innerHTML = "<h2>Test basket</h2>" + state.cart.map(item =>
+        "<p>" + escapeHtml(item.name) + " · " + item.quantity + " " + escapeHtml(item.unit) + "</p>").join("");
+      const start = document.createElement("button");
+      start.disabled = !enabled || !!pending || !state.cart.length;
+      start.textContent = !enabled ? "New checkouts paused" : "Open test checkout · " + formatMoney(getCartTotal());
+      start.onclick = () => openCheckout();
+      summary.append(start);
+      if (pending) renderPaymentResult("pending", pending.attempt);
+    } else summary.textContent = "Simulated decisions only. No packing, dispatch or delivery.";
+    for (const row of history) {
+      const record = document.createElement("article");
+      record.innerHTML = "<strong>" + TEST_LABEL + "</strong><p>Stripe · " + escapeHtml(row.status.replaceAll("_"," ")) +
+        " · " + formatMoney(row.minor/100) + (row.decision ? " · " + escapeHtml(row.decision) : "") +
+        (row.declined && row.status==="pending" ? " · Card declined, retry or cancel" : "") + "</p>";
+      if (kind==="seller" && row.order_id && ["pending","accepted"].includes(row.decision)) {
+        for (const choice of row.decision==="accepted" ? ["rejected"] : ["accepted","rejected"]) {
+          const button=document.createElement("button");
+          button.textContent=choice==="accepted" ? "Simulate acceptance" : "Simulate rejection";
+          button.onclick=async()=>{
+            button.disabled=true;
+            const {data,error}=await db.rpc("stripe_test_decide",{test_order:row.order_id,decision_name:choice});
+            if (error || !data?.ok) showToast("Test action unavailable. Refresh the status.");
+            else if (choice==="rejected") {
+              const result=await db.functions.invoke("refund-payment",{body:{order_id:row.order_id}});
+              if (result.error) showToast("Test refund queued for reconciliation.");
+            }
+            await refreshTestPortal();
+          };
+          record.append(button);
+        }
+      }
+      list.append(record);
+    }
+  }
+
   let checkoutToken = null;
+  let checkoutBusy = false;
+  window.addEventListener("pageshow", event => { if (event.persisted && dom.checkoutForm.querySelector(".place-order").disabled) location.reload(); });
+  const paymentLabel = () => dom.checkoutForm.elements.payment.value === "stripe" ? (localBuyer ? "Proceed to Payment" : "Proceed to Secure Payment") : "Place Order";
+  dom.checkoutForm.addEventListener("change", () => {
+    if (!dom.checkoutForm.querySelector(".place-order").disabled) {
+      dom.checkoutForm.querySelector(".place-order span").textContent = paymentLabel();
+    }
+  });
+
+
+  function renderPaymentResult(status, attempt) {
+    const messages = {
+      paid: ["Payment confirmed", "Simulated payment recorded in test activity."],
+      pending: ["Payment pending", "We are waiting for confirmation. Please do not pay again."],
+      cancelled: ["Payment cancelled", "Your reservation has been released. You can check out again."],
+      expired: ["Checkout expired", "Your reservation has been released. Review your cart before trying again."],
+      failed: ["Payment failed", "No order was placed. Review your cart and try again."],
+      refund_pending: ["Refund pending", "A refund is being processed."],
+      refund_failed: ["Refund needs review", "Ask the test operator to reconcile."],
+      partially_refunded: ["Partial refund confirmed", "Review test activity."],
+      refunded: ["Refund confirmed", "Stripe confirmed the refund."]
+    };
+    const [title, text] = messages[status] || messages.pending;
+    let panel = document.getElementById("payment-result");
+    if (!panel) {
+      panel = document.createElement("section");
+      panel.id = "payment-result";
+      panel.className = "payment-result";
+      panel.setAttribute("role", "status");
+      $("#test-summary").before(panel);
+    }
+    panel.dataset.state = status;
+    panel.innerHTML = "<strong>" + TEST_LABEL + "</strong><b>" + title + "</b> · " + text;
+    if (status === "pending") {
+      const button = document.createElement("button");
+      button.textContent = "Cancel unpaid checkout";
+      button.onclick = async () => {
+        button.disabled = true;
+        button.textContent = "Checking payment...";
+        await checkPaymentReturn(attempt);
+        button.disabled = false;
+      };
+      panel.append(document.createElement("br"),button);
+    }
+  }
+
+  async function checkPaymentReturn(cancelId) {
+    const url = new URL(location.href);
+    const result = url.searchParams.get("checkout");
+    if (!cancelId && !["cancel", "return"].includes(result)) return;
+    const attempt = cancelId || url.searchParams.get("attempt");
+    if (!attempt || !/^[0-9a-f-]{36}$/i.test(attempt)) return;
+    history.replaceState(null, "", url.pathname + url.hash);
+    if (cancelId || result === "cancel") {
+      const { error } = await db.functions.invoke("create-checkout-session", { body: { action: "cancel", attempt } });
+      if (error) showToast("Cancellation not yet confirmed. Waiting for Stripe or automatic expiry.", 8000);
+    }
+    for (let i = 0; i < 6 && state.currentUser; i++) {
+      await refreshTestPortal();
+      const data = testPortal?.history?.find(row => row.attempt === attempt);
+      if (!data) { showToast("Unable to verify test payment. Refresh test activity.", 8000); return; }
+      renderPaymentResult(data.status, attempt);
+      if (data.status !== "pending") {
+        checkoutToken = null;
+
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 3000));
+    }
+  }
+
   let checkoutReturnFocus = null;
 
   function renderCheckoutSummary() {
@@ -1479,7 +1663,7 @@
     $("#checkout-subtotal").textContent = formatMoney(total);
     dom.checkoutTotal.textContent = formatMoney(total);
     const submitButton = $("button[type='submit']", dom.checkoutForm);
-    submitButton.disabled = !state.cart.length;
+    submitButton.disabled = checkoutBusy || !state.cart.length;
     if (!state.cart.length) {
       summaryItems.innerHTML = '<div class="checkout-review-empty"><strong>Your cart is empty</strong><small>Return to your cart or browse products to continue.</small></div>';
       return;
@@ -1506,7 +1690,7 @@
     closeModal(dom.checkoutModal);
     dom.checkoutModal.setAttribute("aria-hidden", "true");
     document.body.classList.remove("checkout-open");
-    if (reopenCart) {
+    if (reopenCart && !testPortal) {
       const cartTrigger = $("#open-cart") || checkoutReturnFocus;
       toggleCart(true);
       cartReturnFocus = cartTrigger;
@@ -1528,6 +1712,15 @@
     const metadata = state.currentUser?.user_metadata || {};
     dom.checkoutForm.elements.business_name.value = metadata.business_name || dom.checkoutForm.elements.business_name.value;
     dom.checkoutForm.elements.address.value = metadata.delivery_address || dom.checkoutForm.elements.address.value;
+    if (testPortal) {
+      const fields = dom.checkoutForm.elements;
+      fields.name.value="Test Buyer";
+      fields.phone.value="00000000000";
+      fields.business_name.value="Test only";
+      fields.address.value="No real fulfillment";
+      fields.delivery.value="farm_pickup";
+      for (const input of dom.checkoutForm.querySelectorAll(".checkout-form-section:not([aria-labelledby='checkout-payment-title']) input,textarea")) input.disabled=true;
+    }
     dom.checkoutCard.classList.remove("success");
     dom.orderSuccess.classList.remove("show");
     renderCheckoutSummary();
@@ -1556,10 +1749,14 @@
     }
 
     syncCheckoutDeliveryFields();
-    if (!dom.checkoutForm.reportValidity()) return;
+    if (!dom.checkoutForm.reportValidity() || dom.checkoutForm.querySelector(".place-order").disabled) return;
     const submitButton = $("button[type='submit']", dom.checkoutForm);
     const submitLabel = $("span", submitButton);
     const checkoutStatus = $("#checkout-status");
+    if (checkoutBusy) return;
+    checkoutBusy = true;
+    dom.checkoutForm.setAttribute("aria-busy", "true");
+    let redirecting = false;
     submitButton.disabled = true;
     submitLabel.textContent = "Placing order...";
     checkoutStatus.textContent = "Securely validating your cart and inventory…";
@@ -1568,14 +1765,45 @@
     try {
       const form = new FormData(dom.checkoutForm);
       checkoutToken = checkoutToken || crypto.randomUUID();
+      const localFields = localBuyer ? {
+        lines: state.cart.map(i => [i.productId, i.quantity]),
+        delivery: form.get("delivery"), name: state.currentProfile.full_name,
+        phone: form.get("phone"), business: form.get("business_name") || "",
+        address: form.get("address") || ""
+      } : {};
+      if (localBuyer && form.get("payment") === "stripe") {
+        if (location.protocol !== "https:") throw Error("HTTPS required"); const result = await db.startOnline({ ...localFields, token: checkoutToken, method: "stripe" });
+        const target = new URL(result.url);
+        if (target.origin !== "https://checkout.stripe.com" || target.username || target.password || target.pathname === "/") throw Error("Invalid checkout destination.");
+        location.assign(result.url);
+        redirecting = true;
+        return;
+      }
+      if (testPortal && form.get("payment") === "stripe") {
+        submitLabel.textContent = "Opening Stripe...";
+        checkoutStatus.textContent = "Checking stock and preparing secure payment...";
+        const { data, error } = await db.functions.invoke("create-checkout-session", { body: {
+          token: checkoutToken
+        }});
+        if (error || !data?.url || !/^https:\/\/checkout\.stripe\.com\/c\/pay\/cs_test_/.test(data.url)) {
+          await refreshTestPortal();
+          throw new Error("Stripe checkout unavailable. Refresh test activity before retrying.");
+        }
+        checkoutStatus.textContent = "Payment pending. Redirecting to Stripe...";
+        location.assign(data.url);
+        redirecting = true;
+        return;
+      }
+      if (testPortal || form.get("payment") !== "cash_on_delivery") throw new Error("Checkout mode unavailable.");
       const checkoutResult = await db.rpc("place_buyer_order", {
         p_contact_name: state.currentProfile?.full_name || form.get("name"),
         p_phone: form.get("phone"),
-        p_business_name: form.get("business_name"),
-        p_delivery_address: form.get("address"),
+        p_business_name: form.get("business_name")?.trim() || "Not provided",
+        p_delivery_address: form.get("address")?.trim() || (form.get("delivery") === "farm_pickup" ? "Farm pickup" : ""),
         p_delivery_method: form.get("delivery"),
         p_payment_method: form.get("payment"),
         p_checkout_token: checkoutToken,
+        ...(localBuyer ? { localFields } : {}),
       });
       if (checkoutResult.error) throw checkoutResult.error;
       const completedOrder = checkoutResult.data?.[0];
@@ -1591,13 +1819,17 @@
       checkoutStatus.textContent = "";
       checkoutToken = null;
     } catch (error) {
+      if (error.resetCheckout === true) checkoutToken = null;
       const message = error.message || "Checkout failed. Your cart was not changed.";
       checkoutStatus.textContent = message;
       checkoutStatus.className = "checkout-status error";
       showToast(message, 4500);
     } finally {
-      submitButton.disabled = false;
-      submitLabel.textContent = "Place Order";
+      checkoutBusy = redirecting;
+      dom.checkoutForm.setAttribute("aria-busy", String(redirecting));
+      submitButton.disabled = redirecting || !state.cart.length;
+      if (!redirecting) submitLabel.textContent = paymentLabel();
+      if (testPortal && document.querySelector("#payment-result[data-state=pending]")) closeCheckout();
     }
   }
 
@@ -1633,8 +1865,14 @@
     return method === "farm_pickup" ? "Farm Pickup" : method === "route_dispatch" ? "Route Dispatch" : orderStatusLabel(method);
   }
 
+  function paymentSummary(method, status) {
+    if (method === "stripe") return "Stripe · " + (status || "Verification pending").replaceAll("_", " ");
+    if (method === "cash_on_delivery" && status === "unpaid") return "Cash on Delivery · Unpaid";
+    return buyerPaymentLabel(method);
+  }
+
   function buyerPaymentLabel(method = "") {
-    return method === "cash_on_delivery" ? "Cash on Delivery" : method === "gcash" ? "GCash" : orderStatusLabel(method);
+    return method === "cash_on_delivery" ? "Cash on Delivery" : method === "stripe" ? "Online Payment — Powered by Stripe" : method === "gcash" ? "GCash" : orderStatusLabel(method);
   }
 
   function renderBuyerOrderFilters() {
@@ -1686,7 +1924,8 @@
         <div class="buyer-order-identity"><h3>Order #${escapeHtml(order.id.slice(0, 8).toUpperCase())}</h3><p><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/></svg>${new Date(order.created_at).toLocaleString()}</p><span class="buyer-order-status status-${escapeHtml(order.status)}">${escapeHtml(orderStatusLabel(order.status))}</span></div>
         <div class="buyer-order-preview"><div class="buyer-order-thumbs">${thumbnails || `<img src="${EMPTY_IMAGE}" alt="">`}${remaining > 0 ? `<i>+${remaining}<small>item${remaining === 1 ? "" : "s"}</small></i>` : ""}</div><div class="buyer-order-products-copy"><small>Products</small>${productLines || "<span>Order items unavailable</span>"}${remaining > 0 ? `<em>+ ${remaining} more item${remaining === 1 ? "" : "s"}</em>` : ""}</div></div>
         <div class="buyer-order-seller"><small>Seller</small><strong><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10h18L19 4H5l-2 6Zm2 0v10h14V10M9 20v-6h6v6"/></svg>${escapeHtml(sellerLabel)}</strong>${locations.length ? `<span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2"/></svg>${escapeHtml(locations[0])}</span>` : ""}</div>
-        <div class="buyer-order-total"><small>Total Amount</small><strong>${formatMoney(order.total)}</strong><span>${orderItems.length} item${orderItems.length === 1 ? "" : "s"}</span></div>
+        <div class="buyer-order-total"><small>${escapeHtml(paymentSummary(order.payment_method, order.paymentState))}</small><strong>${formatMoney(order.total)}</strong><span>${orderItems.length} item${orderItems.length === 1 ? "" : "s"}</span></div>
+        ${localBuyer && order.paymentState === "paid" && order.payment_method === "stripe" ? '<a href="/receipt/'+escapeHtml(order.id)+'">View Receipt</a>' : ""}
         <button class="buyer-order-details-button" type="button" data-buyer-order-details="${order.id}">View Details <span aria-hidden="true">→</span></button>
       </article>`;
     }).join("");
@@ -1720,7 +1959,7 @@
     }).join("");
     dom.buyerOrderDetailBody.innerHTML = `<section class="buyer-order-detail-overview"><div><small>Order Reference</small><strong>#${escapeHtml(order.id.slice(0, 8).toUpperCase())}</strong></div><div><small>Placed On</small><strong>${new Date(order.created_at).toLocaleString()}</strong></div><div><small>Status</small><span class="buyer-order-status status-${escapeHtml(order.status)}">${escapeHtml(orderStatusLabel(order.status))}</span></div></section>
       <section class="buyer-order-detail-items"><h3>Purchased Products</h3>${items || '<p>Order items are unavailable.</p>'}</section>
-      <section class="buyer-order-detail-meta"><div><small>Delivery Method</small><strong>${escapeHtml(buyerDeliveryLabel(order.delivery_method))}</strong></div><div><small>Payment Method</small><strong>${escapeHtml(buyerPaymentLabel(order.payment_method))}</strong></div><div><small>Contact Name</small><strong>${escapeHtml(order.contact_name)}</strong></div><div><small>Contact Number</small><strong>${escapeHtml(order.phone)}</strong></div>${order.business_name ? `<div><small>Business Name</small><strong>${escapeHtml(order.business_name)}</strong></div>` : ""}${order.delivery_method === "route_dispatch" && order.delivery_address ? `<div><small>Delivery Address</small><strong>${escapeHtml(order.delivery_address)}</strong></div>` : ""}<div><small>Stored Subtotal</small><strong>${formatMoney(order.subtotal)}</strong></div><div class="total"><small>Stored Order Total</small><strong>${formatMoney(order.total)}</strong></div></section>`;
+      <section class="buyer-order-detail-meta"><div><small>Delivery Method</small><strong>${escapeHtml(buyerDeliveryLabel(order.delivery_method))}</strong></div><div><small>Payment Method</small><strong>${escapeHtml(buyerPaymentLabel(order.payment_method))}${order.paymentState ? " / " + escapeHtml(order.paymentState.replaceAll("_", " ")) : ""}</strong></div><div><small>Contact Name</small><strong>${escapeHtml(order.contact_name)}</strong></div><div><small>Contact Number</small><strong>${escapeHtml(order.phone)}</strong></div>${order.business_name ? `<div><small>Business Name</small><strong>${escapeHtml(order.business_name)}</strong></div>` : ""}${order.delivery_method === "route_dispatch" && order.delivery_address ? `<div><small>Delivery Address</small><strong>${escapeHtml(order.delivery_address)}</strong></div>` : ""}<div><small>Stored Subtotal</small><strong>${formatMoney(order.subtotal)}</strong></div><div class="total"><small>Stored Order Total</small><strong>${formatMoney(order.total)}</strong></div></section>`;
     buyerOrderDetailReturnFocus = document.activeElement;
     dom.buyerOrderDetailModal.classList.add("open");
     dom.buyerOrderDetailModal.setAttribute("aria-hidden", "false");
@@ -1898,7 +2137,7 @@
       return;
     }
     const form = $("#seller-product-form");
-    editingSellerProductId = product.id;
+    editingSellerProductId = product.id; form.dataset.revision=String(product.revision);
     $(".seller-products-card").classList.add("form-open");
     $("#seller-products-title").textContent = "Edit product";
     $("#seller-products-subtitle").textContent = "Update this product while preserving its seller and farm ownership.";
@@ -1983,7 +2222,7 @@
 
       const wasEditing = Boolean(editingSellerProductId);
       const result = wasEditing
-        ? await db.from("products").update(payload)
+        ? await db.from("products").update(db===real?payload:{...payload,revision:Number(formElement.dataset.revision)})
             .eq("id", editingSellerProductId)
             .eq("farm_id", state.currentFarm.id)
             .select("id")
@@ -2108,6 +2347,7 @@
           businessName: row.orders.business_name,
           deliveryMethod: row.orders.delivery_method,
           paymentMethod: row.orders.payment_method,
+          paymentState: row.orders.payment_status,
           createdAt: row.orders.created_at,
           sellerTotal: 0,
           items: [],
@@ -2157,6 +2397,7 @@
   const sellerStatusLabel = orderStatusLabel;
 
   function sellerOrderActions(order) {
+    if (order.paymentMethod === "stripe" && !["paid","partially_refunded","refund_pending","refund_failed"].includes(order.paymentState)) return [];
     const actions = {
       farm_pickup: {
         pending: [["accepted", "Accept"], ["rejected", "Reject"]],
@@ -2417,11 +2658,11 @@
     target.innerHTML = orders.map((order) => {
       const products = order.items.map((item) => `<div class="seller-order-product"><img src="${safeImageUrl(item.products?.image_url || EMPTY_IMAGE)}" alt="${escapeHtml(item.product_name)}"><p><b>${escapeHtml(item.product_name)}</b>${item.products?.category ? `<em>${escapeHtml(item.products.category)}</em>` : ""}<small>${item.quantity} ${escapeHtml(item.unit || "kg")} &times; ${formatMoney(item.unit_price)}/${escapeHtml(item.unit || "kg")}</small></p><strong>${formatMoney(item.line_total ?? Number(item.quantity) * Number(item.unit_price))}</strong></div>`).join("");
       const nextActions = actions ? sellerOrderActions(order) : [];
-      const controls = nextActions.length ? `<div class="order-actions">${nextActions.map(([status, label]) => `<button class="${status === "rejected" ? "reject-order" : "approve-order"}" data-status="${status}">${label}</button>`).join("")}</div>` : "";
+      const controls = nextActions.length ? `<div class="order-actions">${nextActions.map(([status, label]) => `<button class="${status === "rejected" ? "reject-order" : "approve-order"}" data-online="${order.paymentMethod === "stripe"}" data-status="${status}">${label}</button>`).join("")}</div>` : "";
       return `<article class="seller-order-card" data-order-id="${order.id}">
-        <section class="seller-order-customer"><header><h3 title="${escapeHtml(order.id)}">Order #${escapeHtml(order.id.slice(0, 8).toUpperCase())}</h3><button type="button" class="seller-copy-order" data-copy-order-id="${escapeHtml(order.id)}" aria-label="Copy order ID"><svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></button></header><p><span aria-hidden="true">&#9675;</span>${escapeHtml(order.contactName || "Buyer")}</p>${order.businessName ? `<p><span aria-hidden="true">&#9633;</span>${escapeHtml(order.businessName)}</p>` : ""}${order.phone ? `<p><span aria-hidden="true">&#9675;</span>${escapeHtml(order.phone)}</p>` : ""}<p><span aria-hidden="true">&#9635;</span>${new Date(order.createdAt).toLocaleString()}</p><div class="seller-order-methods"><span>${escapeHtml(sellerStatusLabel(order.deliveryMethod || ""))}</span><span>${escapeHtml(sellerStatusLabel(order.paymentMethod || ""))}</span></div></section>
+        <section class="seller-order-customer"><header><h3 title="${escapeHtml(order.id)}">Order #${escapeHtml(order.id.slice(0, 8).toUpperCase())}</h3><button type="button" class="seller-copy-order" data-copy-order-id="${escapeHtml(order.id)}" aria-label="Copy order ID"><svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></button></header><p><span aria-hidden="true">&#9675;</span>${escapeHtml(order.contactName || "Buyer")}</p>${order.businessName ? `<p><span aria-hidden="true">&#9633;</span>${escapeHtml(order.businessName)}</p>` : ""}${order.phone ? `<p><span aria-hidden="true">&#9675;</span>${escapeHtml(order.phone)}</p>` : ""}<p><span aria-hidden="true">&#9635;</span>${new Date(order.createdAt).toLocaleString()}</p><div class="seller-order-methods"><span>${escapeHtml(sellerStatusLabel(order.deliveryMethod || ""))}</span><span>${escapeHtml(paymentSummary(order.paymentMethod, order.paymentState))}</span></div></section>
         <section class="seller-order-card-main"><header><h4>Products (${order.items.length})</h4><span class="seller-order-badge status-${escapeHtml(order.status)}">${escapeHtml(sellerStatusLabel(order.status))}</span></header><div class="seller-order-products">${products}</div></section>
-        <aside class="seller-order-summary-panel"><div><small>Total Amount</small><strong>${formatMoney(order.sellerTotal)}</strong></div><dl><div><dt>Payment Method</dt><dd>${escapeHtml(sellerStatusLabel(order.paymentMethod || ""))}</dd></div><div><dt>Delivery Method</dt><dd>${escapeHtml(sellerStatusLabel(order.deliveryMethod || ""))}</dd></div></dl></aside>${controls}</article>`;
+        <aside class="seller-order-summary-panel"><div><small>Total Amount</small><strong>${formatMoney(order.sellerTotal)}</strong></div><dl><div><dt>Payment Method</dt><dd>${escapeHtml(paymentSummary(order.paymentMethod, order.paymentState))}</dd></div><div><dt>Delivery Method</dt><dd>${escapeHtml(sellerStatusLabel(order.deliveryMethod || ""))}</dd></div></dl></aside>${controls}</article>`;
     }).join("");
   }
 
@@ -2442,7 +2683,7 @@
         const nextActions = actions ? sellerOrderActions(order) : [];
         const controls = nextActions.length
           ? `<div class="order-actions">${nextActions.map(([status, label]) =>
-              `<button class="${status === "rejected" ? "reject-order" : "approve-order"}" data-status="${status}">${label}</button>`,
+              `<button class="${status === "rejected" ? "reject-order" : "approve-order"}" data-online="${order.paymentMethod === "stripe"}" data-status="${status}">${label}</button>`,
             ).join("")}</div>`
           : "";
 
@@ -2451,7 +2692,7 @@
             <div class="seller-order-main">
               <strong title="${escapeHtml(order.id)}">Order #${escapeHtml(order.id.slice(0, 8).toUpperCase())}</strong>
               <p><b>${escapeHtml(order.contactName || "Buyer")}</b>${order.businessName ? ` · ${escapeHtml(order.businessName)}` : ""}${order.phone ? ` · ${escapeHtml(order.phone)}` : ""}</p>
-              <p>${new Date(order.createdAt).toLocaleString()} · ${escapeHtml(sellerStatusLabel(order.deliveryMethod || ""))} · ${escapeHtml(sellerStatusLabel(order.paymentMethod || ""))}</p>
+              <p>${new Date(order.createdAt).toLocaleString()} · ${escapeHtml(sellerStatusLabel(order.deliveryMethod || ""))} · ${escapeHtml(paymentSummary(order.paymentMethod, order.paymentState))}</p>
               <div class="seller-order-lines">${products}</div>
               <p class="seller-order-total">Your items total: <strong>${formatMoney(order.sellerTotal)}</strong></p>
             </div>
@@ -2487,7 +2728,7 @@
   }
 
   async function updateSellerOrder(orderId, status, triggerButton, source = "orders") {
-    if (status === "rejected" && !window.confirm("Reject this order? Reserved stock for your items will be returned to inventory.")) return;
+    if (status === "rejected" && !window.confirm(triggerButton?.dataset.online === "true" ? "Reject this order? Stock returns only after Stripe confirms the refund." : "Reject this order? Reserved stock for your items will be returned to inventory.")) return;
     const originalText = triggerButton?.textContent;
     if (triggerButton) {
       triggerButton.disabled = true;
@@ -2898,6 +3139,7 @@
       dom.checkoutCard.classList.remove("success");
       dom.orderSuccess.classList.remove("show");
       dom.checkoutForm.reset();
+      dom.checkoutForm.querySelector(".place-order span").textContent = paymentLabel();
       syncCheckoutDeliveryFields();
     });
     document.addEventListener("keydown", (event) => {
@@ -3111,6 +3353,7 @@
         "postgres_changes",
         { event: "*", schema: "public", table: "products" },
         async () => {
+          if (testPortal) return;
           await loadBuyerProducts();
           if (state.currentUser && state.selectedRole === "buyer") await loadBuyerCart();
           if (state.currentUser && state.selectedRole === "seller" && sellerInventoryModal.classList.contains("open")) await openInventoryAlerts();
@@ -3121,7 +3364,7 @@
 
   function subscribeToRealtimeOrders() {
     const refreshOrders = async () => {
-      if (!state.currentUser) return;
+      if (testPortal || !state.currentUser) return;
       if (state.selectedRole === "buyer") await loadBuyerOrders();
       if (state.selectedRole === "seller") {
         await Promise.all([loadSellerDashboard(), refreshPendingBadge()]);
@@ -3146,7 +3389,7 @@
       return false;
     }
 
-    const profileResult = await db.from("profiles").select("full_name, phone, role").eq("id", user.id).single();
+    db=await selectWorkspace(real,user); const profileResult = await db.from("profiles").select("full_name, phone, role").eq("id", user.id).single();
     if (profileResult.error) {
       showToast(`Unable to restore session: ${profileResult.error.message}`, 3500);
       if (currentPageKind() !== "landing") {
@@ -3159,6 +3402,8 @@
     state.currentUser = user;
     state.currentProfile = profileResult.data;
     state.selectedRole = profileResult.data.role;
+    if (await enterTestPortal()) return false;
+    if (localBuyer && currentPageKind() !== "landing") await db.checkReturn();
     state.currentFarm = state.selectedRole === "seller"
       ? await ensureSellerFarm(user, profileResult.data)
       : null;
@@ -3168,6 +3413,7 @@
     await updateProfileDisplay();
     if (state.selectedRole === "buyer") {
       await Promise.all([loadBuyerProducts(), loadBuyerOrders(), loadBuyerCart()]);
+
     } else {
       await Promise.all([refreshPendingBadge(), loadSellerDashboard()]);
     }
@@ -3182,10 +3428,9 @@
     renderCart();
     setTheme(localStorage.getItem("localbites-dark") === "1");
     setPortal();
-    loadBuyerProducts();
     restoreAuthenticatedSession()
       .then((redirecting) => {
-        if (!redirecting) finishEntryBoot();
+        if (!redirecting) { if(!state.currentUser)loadBuyerProducts(); finishEntryBoot(); }
       })
       .catch((error) => {
         finishEntryBoot();
@@ -3195,7 +3440,7 @@
     subscribeToRealtimeOrders();
 
     window.setInterval(() => {
-      if (state.currentUser && state.selectedRole === "seller") {
+      if (!testPortal && state.currentUser && state.selectedRole === "seller") {
         refreshPendingBadge();
       }
     }, 30_000);

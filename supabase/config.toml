@@ -1,0 +1,9 @@
+﻿[functions.stripe-webhook]
+verify_jwt = false
+
+# User tokens are validated by Auth /user inside the handlers.
+[functions.create-checkout-session]
+verify_jwt = true
+
+[functions.refund-payment]
+verify_jwt = true

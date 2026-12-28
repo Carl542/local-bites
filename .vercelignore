@@ -9,3 +9,8 @@ assets/reference-screens
 API_GUIDE.md
 scripts
 *.log
+supabase
+docs
+tests
+deno.lock
+stripe.playwright.js

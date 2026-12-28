@@ -60,6 +60,8 @@
       .forEach((node) => fragment.append(document.importNode(node, true)));
 
     rewriteShellUrls(fragment);
+    const portals = fragment.querySelectorAll("button[data-role]");
+    portals.forEach(button => button.disabled = true);
     document.body.replaceChildren(fragment);
     document.body.dataset.localbitesPage = page;
     document.body.dataset.localbitesRoute = routeByPage[page] || "#landing";
@@ -83,7 +85,8 @@
 
     await loadScript("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2");
     await loadScript("js/supabase-config.js");
-    await loadScript("js/app.js?v=20261104-44");
+    await loadScript("js/app.js?v=stripe-isolated-3");
+    portals.forEach(button => button.disabled = false);
   }
 
   boot().catch((error) => {
