@@ -10,9 +10,12 @@ function previewClient(real) {
       try{if(error?.context?.clone)failure=await error.context.clone().json()}catch{}
       const allowed=['stripe_minimum','stripe_minimum_refresh','stripe_request_rejected','checkout_unconfirmed','checkout_closed','pending_reconciliation','reserved_creation_rejected'];
       if(failure?.test===true && allowed.includes(failure.code)){
-        const e=Error(failure.code==='stripe_minimum' && Number.isSafeInteger(failure.minimum_minor)
-          ? 'Stripe currently requires at least PHP '+(failure.minimum_minor/100).toFixed(2)+'. Select Cash on Delivery or increase your cart total.'
-          :({stripe_minimum_refresh:'Stripe requires at least USD 0.50 after currency conversion. Select Cash on Delivery or increase your cart total.',stripe_request_rejected:'Stripe rejected checkout validation. No inventory was reserved. You can select Cash on Delivery.',checkout_unconfirmed:'Checkout confirmation is pending. Check My Orders before starting another cart.',checkout_closed:'This checkout is already resolved. Refresh My Orders.',pending_reconciliation:'An earlier checkout needs verification. Open My Orders before retrying.',reserved_creation_rejected:'Stripe rejected creation after eligibility changed. Check My Orders; the existing reservation safety window still applies.'})[failure.code]);
+        const amountUnavailable=['stripe_minimum','stripe_minimum_refresh'].includes(failure.code)
+          && failure.definitive===true && failure.reservation_created===false;
+        const e=Error(amountUnavailable
+          ? 'Online payment is unavailable for this order amount. You may continue with Cash on Delivery.'
+          :({stripe_request_rejected:'Stripe rejected checkout validation. No inventory was reserved. You can select Cash on Delivery.',checkout_unconfirmed:'Checkout confirmation is pending. Check My Orders before starting another cart.',checkout_closed:'This checkout is already resolved. Refresh My Orders.',pending_reconciliation:'An earlier checkout needs verification. Open My Orders before retrying.',reserved_creation_rejected:'Stripe rejected creation after eligibility changed. Check My Orders; the existing reservation safety window still applies.'})[failure.code] || 'Online payment could not be verified. Check My Orders before retrying.');
+        e.onlineAmountUnavailable=amountUnavailable;
         e.resetCheckout=failure.definitive===true && failure.reservation_created===false;
         throw e;
       }

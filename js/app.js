@@ -1483,9 +1483,14 @@
   let workspaceInfo = null;
   let stripeAvailable = false;
   let demoStarting = false;
+  let rejectedOnlineAmount = null;
   const ordinaryBuyer = () => db === real && state.currentProfile?.role === 'buyer';
   function updatePaymentChoice() {
     const stripeSelected = stripeInput.checked;
+    const status = document.getElementById('checkout-status');
+    if (status?.dataset.failure === 'online-amount' && (!stripeSelected || rejectedOnlineAmount !== Math.round(getCartTotal()*100))) {
+      status.textContent='';status.className='checkout-status';delete status.dataset.failure;rejectedOnlineAmount=null;
+    }
     const demoTransition = ordinaryBuyer() && stripeSelected;
     const button = dom.checkoutForm.querySelector('.place-order');
     button.type = demoTransition ? 'button' : 'submit';
@@ -1722,6 +1727,7 @@
   let checkoutReturnFocus = null;
 
   function renderCheckoutSummary() {
+    updatePaymentChoice();
     const summaryItems = $("#checkout-review-items");
     const totalQuantity = state.cart.reduce((total, item) => total + item.quantity, 0);
     const total = getCartTotal();
@@ -1793,6 +1799,7 @@
     updatePaymentChoice();
     syncCheckoutDeliveryFields();
     $("#checkout-status").textContent = "";
+    delete $("#checkout-status").dataset.failure;rejectedOnlineAmount=null;
     checkoutToken = checkoutToken || crypto.randomUUID();
     toggleCart(false);
     checkoutReturnFocus = document.activeElement;
@@ -1888,6 +1895,9 @@
       checkoutToken = null;
     } catch (error) {
       if (error.resetCheckout === true) checkoutToken = null;
+      if (error.onlineAmountUnavailable === true) {
+        rejectedOnlineAmount=Math.round(getCartTotal()*100);checkoutStatus.dataset.failure="online-amount";
+      } else { rejectedOnlineAmount=null;delete checkoutStatus.dataset.failure; }
       const message = error.message || "Checkout failed. Your cart was not changed.";
       checkoutStatus.textContent = message;
       checkoutStatus.className = "checkout-status error";
