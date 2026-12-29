@@ -1,3 +1,4 @@
+import {unifiedItems} from './unified-items.mjs';
 import {
   money,
   plannedRefund,
@@ -64,7 +65,7 @@ export function paymentHandlers(rpc, verifyAccount, acceptUrl = productionChecko
         payment_intent_data: {
           metadata: { attempt: id, scope: "localbites_test" },
         },
-        line_items: [{
+        line_items: a.stripe_items ? unifiedItems(a.stripe_items,amount) : [{
           quantity: 1,
           price_data: {
             currency: "php",

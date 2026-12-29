@@ -30,7 +30,7 @@ a:hover,button:hover{text-decoration:underline}
 </style></head><body><header><a class="brand" href="/pages/home.html" aria-label="LocalBites buyer dashboard"><svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true"><path fill="#108044" d="M4 23Q-1 3 29 3Q30 30 10 26L22 11Q11 18 4 30Z"/></svg>LocalBites</a><span class="badge">Stripe Sandbox</span></header>
 <main><article><svg class="check" width="60" height="60" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 16l7 7L27 8" stroke="white" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
 <h1>${title}</h1><p>Order #${ref}</p>
-<section aria-label="Order summary">${bill.lines.map(i=>`<div class="item"><div class="row"><strong>${esc(i.product_name)}</strong><b>${money(i.cents*i.quantity)}</b></div><small>${esc(i.quantity)} ${esc(i.unit)} × ${money(i.cents)}</small></div>`).join('')}
+<section aria-label="Order summary">${bill.lines.map(i=>`<div class="item"><div class="row"><strong>${esc(i.product_name)}</strong><b>${money(Number.isSafeInteger(i.snapshot_minor)?i.snapshot_minor:i.cents*i.quantity)}</b></div><small>${esc(i.quantity)} ${esc(i.unit)} × ${money(i.cents)}</small></div>`).join('')}
 <div class="row total">Total paid<strong>${money(Math.round(bill.total*100))}</strong></div></section>
 <dl><div class="row"><dt>Payment date</dt><dd>${esc(date)} PHT</dd></div><div class="row"><dt>Payment method</dt><dd>Online via Stripe</dd></div><div class="row"><dt>Payment status</dt><dd class="badge">Paid</dd></div></dl>
 <aside>TEST — No funds collected. No real fulfillment.</aside>

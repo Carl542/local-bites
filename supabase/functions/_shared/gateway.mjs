@@ -68,7 +68,7 @@ export async function signedEvent(stripe, raw, signature, secret) {
   check(event?.object === "event" && event.livemode === false);
   return event;
 }
-const { checkout, refund, processRefund } = paymentHandlers(rpc, async (stripe) => {
+const { checkout, refund, processRefund } = paymentHandlers((name,payload)=>rpc(name==='reserve'?'reserve_unified':name,payload), async (stripe) => {
   if (previewPolicy()) return verifyPreviewAccount(stripe,env,check);
   const account = await stripe.accounts.retrieve();
   check(
@@ -194,8 +194,8 @@ export async function handle(kind, req) {
       check(env("LB_VERIFIED_WEBHOOK_ORIGIN")===origin,503);
       if (body.action==="readiness") {
         check(previewPolicy(),503);
-        const state=await database("/rest/v1/rpc/preview_action",token,{op:"state",p:{}});
-        check(state.actor===actor && state.role==="buyer" && state.online===true,403);
+        const state=await database("/rest/v1/rpc/lb_unified_buyer_state",token,{});
+        check(state.actor===actor && state.role==="buyer" && state.ready===true,403);
         await verifyPreviewAccount(stripe,env,check);
         return Response.json({test:true,ready:true,...paymentPolicy()},{headers});
       }
@@ -208,7 +208,11 @@ export async function handle(kind, req) {
       return Response.json({...result,test:true},{headers});
     }
     const result = kind === "checkout"
-      ? await noSchemaCheckout(checkout,async()=>database("/rest/v1/rpc/preview_action",token,{op:"state",p:{}}),s=>verifyPreviewAccount(s,env,check))(stripe,actor,body,origin)
+      ? await noSchemaCheckout(checkout,async()=>{
+          const quote=await rpc("unified_quote_state",{actor,token:body.token});
+          if(!quote||quote.blocked)throw new HostedCheckoutError(quote?.pending?'pending_reconciliation':'checkout_changed','Review the current cart or pending payment in My Orders.',{definitive:!quote?.pending,reservation_created:quote?.pending===true});
+          return quote;
+        },s=>verifyPreviewAccount(s,env,check))(stripe,actor,body,origin)
       : await refund(stripe, actor, body);
     return Response.json({
       ...result,

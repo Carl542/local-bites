@@ -1,6 +1,6 @@
 const SUPABASE_URL="https://amridlfrxkkujasrkshz.supabase.co", SUPABASE_ANON_KEY="sb_publishable_nkQl1GCDFy3plLW78yKIVg_igwjqWWn";let SUPABASE_FARM_ID="";
 // Only included in the isolated Preview build. Supabase Auth supplies the identity.
-function previewClient(real) {
+function sellerPreviewClient(real) {
   let state=null,isBuyer=false;
   const user={};
   async function invoke(name,body) {
@@ -176,66 +176,6 @@ function previewClient(real) {
     }
     return { error: { message: 'Unavailable in the hosted demonstration.' } };
   }
-  async function checkReturn() {
-    const params=new URLSearchParams(location.search);
-    const attempt=params.get('attempt')||state.pending?.attempt;
-    if(!attempt)return;
-    document.querySelectorAll('[data-pending-payment]').forEach(el=>el.remove());
-    const banner=document.createElement('section');
-    banner.className='test-notice pending-payment-notice';
-    banner.dataset.pendingPayment='true';
-    banner.setAttribute('aria-label','Pending payment');
-    const message=document.createElement('p');message.setAttribute('role','status');message.setAttribute('aria-live','polite');
-    const actions=document.createElement('div');actions.className='pending-payment-actions';
-    const statusButton=document.createElement('button'),cancelButton=document.createElement('button');
-    statusButton.type=cancelButton.type='button';
-    statusButton.textContent='Check payment status';cancelButton.textContent='Cancel unpaid checkout';
-    actions.append(statusButton,cancelButton);banner.append(message,actions);
-    document.querySelector('#buyer-app').prepend(banner);
-    let busy=false,timer;
-    const check=async(cancel)=>{
-      if(busy)return;busy=true;clearTimeout(timer);
-      banner.setAttribute('aria-busy','true');statusButton.disabled=cancelButton.disabled=true;
-      message.textContent=cancel?'Verifying Stripe before cancellation?':'Checking Stripe payment status?';
-      try{
-        const result=await invoke('create-checkout-session',{action:cancel?'cancel':'status',attempt});
-        await refresh();
-        if(params.has('attempt'))history.replaceState(null,'',location.pathname);
-        if(result.confirmed===true&&result.status==='paid'){
-          const receipt=await request('return',{attempt});
-          if(receipt.order_id)location.replace('/receipt/'+receipt.order_id+'?success=1');
-          else message.textContent='Payment verified. Open My Orders for your receipt.';
-        }else if(result.confirmed===true&&['expired','cancelled','failed'].includes(result.status)){
-          banner.remove();
-          location.replace(location.pathname);
-        }else if(result.confirmed===true){
-          message.textContent='Verified payment status: '+result.status.replaceAll('_',' ')+'.';
-          actions.hidden=true;
-        }else{
-          message.textContent=result.code==='unbound_reservation'
-            ? 'No linked Stripe session is confirmed. Stock remains reserved until the safety window ends. Both buttons remain available.'
-            :result.code==='binding_reconciliation_required'
-            ? 'Stripe verification needs reconciliation. No stock has been released. Check again later.'
-            :'Stripe confirms the checkout is still unpaid. You can check again or cancel it.';
-          if(result.code==='unbound_reservation'&&Number.isFinite(result.retry_after)){
-            const minutes=Math.max(1,Math.ceil(result.retry_after/60));
-            message.textContent+=' Automatic recheck in about '+minutes+' minute'+(minutes===1?'':'s')+'.';
-            timer=setTimeout(()=>check(false),Math.min(result.retry_after*1000,2147483647));
-          }
-        }
-      }catch{
-        message.textContent='Stripe verification could not be completed. No cancellation or stock release is confirmed. Try either button again.';
-      }finally{
-        busy=false;banner.setAttribute('aria-busy','false');
-        statusButton.disabled=cancelButton.disabled=false;
-      }
-    };
-    statusButton.addEventListener('click',()=>check(false));
-    cancelButton.addEventListener('click',()=>check(true));
-    await check(params.get('checkout')==='cancel');
-  }
-
-
   const denied=async()=>({error:new Error('Only provisioned Sandbox accounts are allowed.')});
   async function authorized(result){
     if(result.error || !result.data?.session)return result;
@@ -258,34 +198,21 @@ function previewClient(real) {
     try{return (await invoke('create-checkout-session',{action:'readiness'})).ready===true}
     catch{return false}
   }
-  return {auth, from, rpc, checkReturn, stripeReady, startOnline:p=>request('checkout',p),
+  return {auth, from, rpc,
     channel:real.channel.bind(real), functions:real.functions};
 }
 
-// This non-secret per-tab preference selects a workspace; only the RPC grants access.
-const LB_DEMO_MODE_KEY = 'localbites.sandbox-mode';
-function buyerDemoMode(userId) {
-  try { return sessionStorage.getItem(LB_DEMO_MODE_KEY) === userId; } catch { return false; }
-}
-function setBuyerDemoMode(userId) {
-  try {
-    if (userId) sessionStorage.setItem(LB_DEMO_MODE_KEY,userId);
-    else sessionStorage.removeItem(LB_DEMO_MODE_KEY);
-  } catch { throw Error('Allow session storage to enter the separate Sandbox workspace.'); }
-}
-async function selectWorkspace(real,user){
+// Buyers always use the normal marketplace SDK. Only the existing dedicated
+// test seller retains its protected seller adapter; there is no buyer data mode.
+async function selectAccountData(real,user){
+  const profile=await real.from('profiles').select('role').eq('id',user.id).maybeSingle();
+  if(profile.error)throw Error('Unable to verify account access.');
+  if(profile.data?.role!=='seller')return real;
   const {data,error}=await real.rpc('lb_demo_workspace');
-  if(!error && data?.demo_only===true){
-    if(data.kind==='buyer' && data.disabled===false && data.buyer_eligible===true && buyerDemoMode(user.id)){
-      return previewClient(real);
-    }
-    setBuyerDemoMode(null);
-    return real;
-  }
-  if(!error && data?.member===false && !user.app_metadata?.lb_preview_role){setBuyerDemoMode(null);return real;}
-  if(!error && data?.member===true && data.disabled===false && ['buyer','seller'].includes(data.kind)){
-    return previewClient(real);
-  }
+  if(!error && data?.member===false && !user.app_metadata?.lb_preview_role)return real;
+  if(!error && data?.member===true && data.disabled===false && data.kind==='seller')return sellerPreviewClient(real);
   await real.auth.signOut({scope:'local'});
-  throw Error('Unable to verify workspace access.');
+  throw Error('Unable to verify seller access.');
 }
+// Remove the retired preference; it never controls catalog/cart/authentication.
+try{sessionStorage.removeItem('localbites.sandbox-mode')}catch{}

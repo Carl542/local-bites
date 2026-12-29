@@ -6,6 +6,7 @@
   // ---------------------------------------------------------------------------
 
   const real = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY,{auth:{storageKey:"localbites-preview",detectSessionInUrl:false}}); let db=real;
+  const buyerPayments=createBuyerPayments(real);
   const PRODUCT_IMAGE_BUCKET = "product-images";
   const EMPTY_IMAGE =
     "https://placehold.co/500x500/e8f5eb/056532?text=Fresh+Produce";
@@ -681,7 +682,7 @@
         return;
       }
 
-      db=await selectWorkspace(real,response.data.user); const profile = await ensureProfile(response.data.user, state.selectedRole);
+      db=await selectAccountData(real,response.data.user); const profile = await ensureProfile(response.data.user, state.selectedRole);
 
       if (profile.role !== state.selectedRole) {
         await db.auth.signOut();
@@ -690,7 +691,7 @@
 
       state.currentUser = response.data.user;
       state.currentProfile = profile;
-      if (await enterTestPortal()) return;
+      await configureAccountPayments();
       state.currentFarm =
         state.selectedRole === "seller" || profile.role === "seller"
           ? await ensureSellerFarm(response.data.user, profile)
@@ -718,8 +719,7 @@
   async function logout() {
     document.getElementById("payment-result")?.remove();
     checkoutToken = null;
-    await db.auth.signOut(); setBuyerDemoMode(null); db=real; localBuyer=false; workspaceInfo=null; configurePayments(false);
-    if (testPortal) { location.replace(appUrl("index.html")); return; }
+    await db.auth.signOut(); db=real; buyerPayments.clear(); stripeAvailable=false; configurePayments();
     state.currentUser = null;
     state.currentProfile = null;
     state.currentFarm = null;
@@ -1474,255 +1474,33 @@
   // Checkout and buyer order history
   // ---------------------------------------------------------------------------
 
-  const TEST_LABEL = "TEST — No funds collected. No real fulfillment.";
-  let testPortal = null;
-  // The local adapter grants this capability after checking its synthetic membership.
-  let localBuyer = false;
-  const stripeInput = dom.checkoutForm.querySelector('[value="stripe"]');
-  const cashInput = dom.checkoutForm.querySelector('[value="cash_on_delivery"]');
-  let workspaceInfo = null;
-  let stripeAvailable = false;
-  let demoStarting = false;
-  let rejectedOnlineAmount = null;
-  const ordinaryBuyer = () => db === real && state.currentProfile?.role === 'buyer';
-  function updatePaymentChoice() {
-    const stripeSelected = stripeInput.checked;
-    const status = document.getElementById('checkout-status');
-    if (status?.dataset.failure === 'online-amount' && (!stripeSelected || rejectedOnlineAmount !== Math.round(getCartTotal()*100))) {
-      status.textContent='';status.className='checkout-status';delete status.dataset.failure;rejectedOnlineAmount=null;
-    }
-    const demoTransition = ordinaryBuyer() && stripeSelected;
-    const button = dom.checkoutForm.querySelector('.place-order');
-    button.type = demoTransition ? 'button' : 'submit';
-    dom.checkoutForm.classList.toggle('sandbox-explanation',localBuyer || demoTransition || (!stripeAvailable && state.currentProfile?.role==='buyer'));
-    dom.checkoutForm.querySelector('.test-notice').textContent = localBuyer
-      ? 'TEST MODE — No real funds collected. No real fulfillment. This separate Test cart uses synthetic products and inventory.'
-      : demoTransition
-        ? 'TEST MODE — No real funds collected. Stripe opens a separate Test catalog and cart. Your ordinary cart and selected products remain saved unchanged; they will not be copied or charged.'
-        : 'Stripe Sandbox is temporarily unavailable. Cash on Delivery remains available for your ordinary cart.';
-    if (!button.disabled) button.querySelector('span').textContent = demoTransition ? 'Open Sandbox Demo' : stripeSelected ? 'Proceed to Payment' : 'Place Order';
+  let stripeAvailable=false;
+  let rejectedOnlineAmount=null;
+  const stripeInput=dom.checkoutForm.querySelector('[value="stripe"]');
+  const cashInput=dom.checkoutForm.querySelector('[value="cash_on_delivery"]');
+  let checkoutToken=null;
+  let checkoutBusy=false;
+  function updatePaymentChoice(){
+    const button=dom.checkoutForm.querySelector('.place-order');button.type='submit';
+    const status=document.getElementById('checkout-status');
+    if(status?.dataset.failure==='online-amount'&&(!stripeInput.checked||rejectedOnlineAmount!==Math.round(getCartTotal()*100))){status.textContent='';status.className='checkout-status';delete status.dataset.failure;rejectedOnlineAmount=null;}
+    if(!button.disabled)button.querySelector('span').textContent=stripeInput.checked?'Proceed to Payment':'Place Order';
   }
-  function configurePayments(test) {
-    const buyer = state.currentProfile?.role === 'buyer';
-    stripeInput.disabled = !(test || (buyer && stripeAvailable));
-    stripeInput.closest('label').hidden = !buyer && !test;
-    dom.checkoutForm.classList.toggle('buyer-stripe-options',buyer && !test);
-    dom.checkoutForm.classList.toggle('unified-preview',localBuyer && !test);
-    stripeInput.closest('label').querySelector('small').textContent = localBuyer
-      ? 'Stripe Sandbox · Test mode' : 'Test mode ? Separate Sandbox cart';
-    cashInput.disabled = test;
-    cashInput.checked = !test;
-    stripeInput.checked = test;
-    dom.checkoutForm.classList.toggle('test-checkout',test);
-    updatePaymentChoice();
+  function configurePayments(){
+    const buyer=state.currentProfile?.role==='buyer';
+    stripeInput.closest('label').hidden=!buyer;stripeInput.disabled=!buyer||!stripeAvailable;
+    cashInput.disabled=false;cashInput.checked=true;stripeInput.checked=false;
+    dom.checkoutForm.classList.toggle('buyer-payment-options',buyer);updatePaymentChoice();
   }
-  configurePayments(false);
-
-  async function loadTestPortal() {
-    const {data,error} = await db.rpc("stripe_test_portal");
-    // Keep COD available when the pilot migration has not been installed.
-    if (error && error.code !== "PGRST202") throw new Error("Unable to verify account access. Please retry.");
-    return data?.member ? data : null;
-  }
-
-  async function enterTestPortal() {
-    localBuyer = db!==real && state.currentProfile?.role === 'buyer';
+  async function configureAccountPayments(){
     document.querySelector('#seller-image-drop').closest('label').style.display=db===real?'':'none';
-    const access=await real.rpc('lb_demo_workspace');
-    workspaceInfo=access.error ? null : access.data;
-    stripeAvailable=localBuyer ? await db.stripeReady()
-      : ordinaryBuyer() && workspaceInfo?.buyer_eligible===true && workspaceInfo?.self_service_available===true && (!workspaceInfo.member || !workspaceInfo.disabled);
-    configurePayments(false);
-    renderWorkspaceBanner();
-    return false;
+    stripeAvailable=state.currentProfile?.role==='buyer'&&(await buyerPayments.refresh()).ready===true;
+    configurePayments();
   }
-
-  // Explicit consent precedes membership activation. Never copy or alter the ordinary cart.
-  const demoDialog=document.createElement('dialog');
-  demoDialog.id='sandbox-transition';
-  demoDialog.className='sandbox-transition';
-  demoDialog.setAttribute('aria-labelledby','sandbox-transition-title');
-  demoDialog.innerHTML='<h2 id="sandbox-transition-title">Open the Stripe Sandbox demo?</h2><p><strong>TEST MODE — No real funds collected. No real fulfillment.</strong></p><p>Your ordinary cart stays saved with exactly the same selected products. This opens a separate Test catalog and cart using synthetic inventory. Nothing in your ordinary cart will be copied or charged.</p><p id="sandbox-transition-status" role="status" aria-live="polite"></p><div><button type="button" id="sandbox-transition-close">Keep ordinary cart</button><button type="button" id="sandbox-transition-confirm">Open Sandbox Demo</button></div>';
-  document.body.append(demoDialog);
-  demoDialog.querySelector('#sandbox-transition-close').onclick=()=>demoDialog.close();
-  function openDemoTransition(){
-    if(!ordinaryBuyer() || !stripeAvailable || demoStarting)return;
-    demoDialog.querySelector('#sandbox-transition-status').textContent='';
-    demoDialog.showModal();
-  }
-  demoDialog.querySelector('#sandbox-transition-confirm').onclick=async()=>{
-    if(!ordinaryBuyer() || !stripeAvailable || demoStarting)return;
-    demoStarting=true;
-    const button=demoDialog.querySelector('#sandbox-transition-confirm');button.disabled=true;
-    try{
-      const result=await real.rpc('lb_start_buyer_demo',{acknowledge_test_mode:true});
-      if(result.error || result.data?.member!==true || result.data?.kind!=='buyer' || result.data?.disabled!==false)throw Error('Sandbox activation unavailable. Your ordinary cart has not changed.');
-      setBuyerDemoMode(state.currentUser.id);
-      location.assign(appUrl('pages/browse.html'));
-    }catch(error){demoDialog.querySelector('#sandbox-transition-status').textContent=error.message;demoStarting=false;button.disabled=false;}
-  };
-  function renderWorkspaceBanner(){
-    document.getElementById('buyer-workspace-banner')?.remove();
-    if(state.currentProfile?.role!=='buyer')return;
-    const banner=document.createElement('aside');banner.id='buyer-workspace-banner';banner.className='buyer-workspace-banner';
-    const text=document.createElement('span'),button=document.createElement('button');button.type='button';
-    if(localBuyer){
-      text.textContent='TEST MODE — No real funds collected. No real fulfillment. Separate Test catalog, cart and orders.';
-      if(workspaceInfo?.demo_only){
-        button.textContent='Return to ordinary shopping';
-        button.onclick=async()=>{
-          button.disabled=true;
-          const current=await real.rpc('lb_demo_workspace');
-          if(current.error || current.data?.has_pending){showToast('Resolve the pending test checkout in My Orders before leaving the Sandbox.',6500);button.disabled=false;return;}
-          setBuyerDemoMode(null);location.assign(appUrl('pages/browse.html'));
-        };
-      }
-    }else{
-      text.textContent=workspaceInfo?.has_pending ? 'A separate Sandbox checkout needs reconciliation. Your ordinary cart is unchanged.' : 'Stripe Sandbox uses a separate Test catalog and cart. Ordinary shopping and Cash on Delivery are unchanged.';
-      button.textContent=workspaceInfo?.has_pending?'Resume Sandbox checkout':'Explore Stripe Sandbox';
-      button.disabled=!stripeAvailable;
-      button.onclick=openDemoTransition;
-    }
-    banner.append(text);
-    if(button.textContent)banner.append(button);
-    document.querySelector('#buyer-app .buyer-topbar').after(banner);
-  }
-
-  async function refreshTestPortal() {
-    const actor = state.currentUser?.id;
-    try {
-      const portal = await loadTestPortal();
-      if (!testPortal || state.currentUser?.id !== actor) return;
-      testPortal = portal || {disabled:true};
-      paintTestPortal();
-    } catch {
-      showToast("Test status unavailable. Refresh before retrying.");
-    }
-  }
-
-  function paintTestPortal() {
-    const {disabled,kind,enabled,basket=[],history=[]} = testPortal;
-    const summary = $("#test-summary"), list = $("#test-history");
-    summary.replaceChildren();
-    list.replaceChildren();
-    document.getElementById("payment-result")?.remove();
-    state.cart = [];
-    if (disabled) {
-      summary.textContent = "Test access is disabled.";
-      return;
-    }
-    const pending = history.find(row => row.status === "pending");
-    if (kind === "buyer") {
-      state.cart = basket.map(item => ({
-        productId:item.sku, name:item.name, farmName:item.farm, unit:item.unit,
-        imageUrl:appUrl("assets/category-vegetables-v2.png"), quantity:Number(item.qty), unitPrice:item.cents/100
-      }));
-      summary.innerHTML = "<h2>Test basket</h2>" + state.cart.map(item =>
-        "<p>" + escapeHtml(item.name) + " · " + item.quantity + " " + escapeHtml(item.unit) + "</p>").join("");
-      const start = document.createElement("button");
-      start.disabled = !enabled || !!pending || !state.cart.length;
-      start.textContent = !enabled ? "New checkouts paused" : "Open test checkout · " + formatMoney(getCartTotal());
-      start.onclick = () => openCheckout();
-      summary.append(start);
-      if (pending) renderPaymentResult("pending", pending.attempt);
-    } else summary.textContent = "Simulated decisions only. No packing, dispatch or delivery.";
-    for (const row of history) {
-      const record = document.createElement("article");
-      record.innerHTML = "<strong>" + TEST_LABEL + "</strong><p>Stripe · " + escapeHtml(row.status.replaceAll("_"," ")) +
-        " · " + formatMoney(row.minor/100) + (row.decision ? " · " + escapeHtml(row.decision) : "") +
-        (row.declined && row.status==="pending" ? " · Card declined, retry or cancel" : "") + "</p>";
-      if (kind==="seller" && row.order_id && ["pending","accepted"].includes(row.decision)) {
-        for (const choice of row.decision==="accepted" ? ["rejected"] : ["accepted","rejected"]) {
-          const button=document.createElement("button");
-          button.textContent=choice==="accepted" ? "Simulate acceptance" : "Simulate rejection";
-          button.onclick=async()=>{
-            button.disabled=true;
-            const {data,error}=await db.rpc("stripe_test_decide",{test_order:row.order_id,decision_name:choice});
-            if (error || !data?.ok) showToast("Test action unavailable. Refresh the status.");
-            else if (choice==="rejected") {
-              const result=await db.functions.invoke("refund-payment",{body:{order_id:row.order_id}});
-              if (result.error) showToast("Test refund queued for reconciliation.");
-            }
-            await refreshTestPortal();
-          };
-          record.append(button);
-        }
-      }
-      list.append(record);
-    }
-  }
-
-  let checkoutToken = null;
-  let checkoutBusy = false;
-  window.addEventListener("pageshow", event => { if (event.persisted && dom.checkoutForm.querySelector(".place-order").disabled) location.reload(); });
-  const paymentLabel = () => dom.checkoutForm.elements.payment.value === 'stripe' ? (ordinaryBuyer() ? 'Open Sandbox Demo' : 'Proceed to Payment') : 'Place Order';
-  dom.checkoutForm.addEventListener('change', updatePaymentChoice);
-  dom.checkoutForm.querySelector('.place-order').addEventListener('click',event=>{
-    if(ordinaryBuyer() && stripeInput.checked){event.preventDefault();openDemoTransition();}
-  });
-
-
-
-  function renderPaymentResult(status, attempt) {
-    const messages = {
-      paid: ["Payment confirmed", "Simulated payment recorded in test activity."],
-      pending: ["Payment pending", "We are waiting for confirmation. Please do not pay again."],
-      cancelled: ["Payment cancelled", "Your reservation has been released. You can check out again."],
-      expired: ["Checkout expired", "Your reservation has been released. Review your cart before trying again."],
-      failed: ["Payment failed", "No order was placed. Review your cart and try again."],
-      refund_pending: ["Refund pending", "A refund is being processed."],
-      refund_failed: ["Refund needs review", "Ask the test operator to reconcile."],
-      partially_refunded: ["Partial refund confirmed", "Review test activity."],
-      refunded: ["Refund confirmed", "Stripe confirmed the refund."]
-    };
-    const [title, text] = messages[status] || messages.pending;
-    let panel = document.getElementById("payment-result");
-    if (!panel) {
-      panel = document.createElement("section");
-      panel.id = "payment-result";
-      panel.className = "payment-result";
-      panel.setAttribute("role", "status");
-      $("#test-summary").before(panel);
-    }
-    panel.dataset.state = status;
-    panel.innerHTML = "<strong>" + TEST_LABEL + "</strong><b>" + title + "</b> · " + text;
-    if (status === "pending") {
-      const button = document.createElement("button");
-      button.textContent = "Cancel unpaid checkout";
-      button.onclick = async () => {
-        button.disabled = true;
-        button.textContent = "Checking payment...";
-        await checkPaymentReturn(attempt);
-        button.disabled = false;
-      };
-      panel.append(document.createElement("br"),button);
-    }
-  }
-
-  async function checkPaymentReturn(cancelId) {
-    const url = new URL(location.href);
-    const result = url.searchParams.get("checkout");
-    if (!cancelId && !["cancel", "return"].includes(result)) return;
-    const attempt = cancelId || url.searchParams.get("attempt");
-    if (!attempt || !/^[0-9a-f-]{36}$/i.test(attempt)) return;
-    history.replaceState(null, "", url.pathname + url.hash);
-    if (cancelId || result === "cancel") {
-      const { error } = await db.functions.invoke("create-checkout-session", { body: { action: "cancel", attempt } });
-      if (error) showToast("Cancellation not yet confirmed. Waiting for Stripe or automatic expiry.", 8000);
-    }
-    for (let i = 0; i < 6 && state.currentUser; i++) {
-      await refreshTestPortal();
-      const data = testPortal?.history?.find(row => row.attempt === attempt);
-      if (!data) { showToast("Unable to verify test payment. Refresh test activity.", 8000); return; }
-      renderPaymentResult(data.status, attempt);
-      if (data.status !== "pending") {
-        checkoutToken = null;
-
-        return;
-      }
-      await new Promise(resolve => setTimeout(resolve, 3000));
-    }
-  }
+  configurePayments();
+  const paymentLabel=()=>stripeInput.checked?'Proceed to Payment':'Place Order';
+  dom.checkoutForm.addEventListener('change',updatePaymentChoice);
+  window.addEventListener('pageshow',event=>{if(event.persisted&&dom.checkoutForm.querySelector('.place-order').disabled)location.reload()});
 
   let checkoutReturnFocus = null;
 
@@ -1762,7 +1540,7 @@
     closeModal(dom.checkoutModal);
     dom.checkoutModal.setAttribute("aria-hidden", "true");
     document.body.classList.remove("checkout-open");
-    if (reopenCart && !testPortal) {
+    if (reopenCart) {
       const cartTrigger = $("#open-cart") || checkoutReturnFocus;
       toggleCart(true);
       cartReturnFocus = cartTrigger;
@@ -1784,14 +1562,13 @@
     const metadata = state.currentUser?.user_metadata || {};
     dom.checkoutForm.elements.business_name.value = metadata.business_name || dom.checkoutForm.elements.business_name.value;
     dom.checkoutForm.elements.address.value = metadata.delivery_address || dom.checkoutForm.elements.address.value;
-    if (testPortal) {
-      const fields = dom.checkoutForm.elements;
-      fields.name.value="Test Buyer";
-      fields.phone.value="00000000000";
-      fields.business_name.value="Test only";
-      fields.address.value="No real fulfillment";
-      fields.delivery.value="farm_pickup";
-      for (const input of dom.checkoutForm.querySelectorAll(".checkout-form-section:not([aria-labelledby='checkout-payment-title']) input,textarea")) input.disabled=true;
+    const draft=buyerPayments.snapshot().draft;
+    const currentLines=state.cart.map(i=>[i.productId,i.quantity,Math.round(i.unitPrice*100)]).sort((a,b)=>a[0].localeCompare(b[0]));
+    const currentDisplay=state.cart.map(i=>[i.productId,i.name,i.unit]).sort((a,b)=>a[0].localeCompare(b[0]));
+    if(draft&&JSON.stringify(draft.lines)===JSON.stringify(currentLines)&&JSON.stringify(draft.display)===JSON.stringify(currentDisplay)){
+      for(const key of ['phone','address'])dom.checkoutForm.elements[key].value=draft.details[key]||'';
+      dom.checkoutForm.elements.business_name.value=draft.details.business||'';
+      if(['farm_pickup','route_dispatch'].includes(draft.details.delivery))dom.checkoutForm.elements.delivery.value=draft.details.delivery;
     }
     dom.checkoutCard.classList.remove("success");
     dom.orderSuccess.classList.remove("show");
@@ -1822,7 +1599,6 @@
       return;
     }
 
-    if (ordinaryBuyer() && stripeInput.checked) { openDemoTransition(); return; }
     syncCheckoutDeliveryFields();
     if (!dom.checkoutForm.reportValidity() || dom.checkoutForm.querySelector(".place-order").disabled) return;
     const submitButton = $("button[type='submit']", dom.checkoutForm);
@@ -1840,36 +1616,19 @@
     try {
       const form = new FormData(dom.checkoutForm);
       checkoutToken = checkoutToken || crypto.randomUUID();
-      const localFields = localBuyer ? {
-        lines: state.cart.map(i => [i.productId, i.quantity]),
-        delivery: form.get("delivery"), name: state.currentProfile.full_name,
-        phone: form.get("phone"), business: form.get("business_name") || "",
-        address: form.get("address") || ""
-      } : {};
-      if (localBuyer && form.get("payment") === "stripe") {
-        if (location.protocol !== "https:") throw Error("HTTPS required"); const result = await db.startOnline({ ...localFields, token: checkoutToken, method: "stripe" });
-        const target = new URL(result.url);
-        if (target.origin !== "https://checkout.stripe.com" || target.username || target.password || target.pathname === "/") throw Error("Invalid checkout destination.");
-        location.assign(result.url);
-        redirecting = true;
-        return;
+      if(form.get('payment')==='stripe'){
+        if(location.protocol!=='https:')throw Error('HTTPS required');
+        submitLabel.textContent='Opening secure payment...';
+        const result=await buyerPayments.start({token:checkoutToken,
+          lines:state.cart.map(i=>[i.productId,i.quantity,Math.round(i.unitPrice*100)]).sort((a,b)=>a[0].localeCompare(b[0])),
+          display:state.cart.map(i=>[i.productId,i.name,i.unit]).sort((a,b)=>a[0].localeCompare(b[0])),
+          delivery:form.get('delivery'),phone:form.get('phone'),business:form.get('business_name')||'',address:form.get('address')||''},Math.round(getCartTotal()*100));
+        if(result.already_complete){closeCheckout();showToast('This cart already has a TEST transaction. Open My Orders.');location.assign(appUrl(ENTRY_FILES.orders));return;}
+        const target=new URL(result.url);
+        if(target.origin!=='https://checkout.stripe.com'||target.username||target.password||target.pathname==='/')throw Error('Invalid checkout destination.');
+        location.assign(result.url);redirecting=true;return;
       }
-      if (testPortal && form.get("payment") === "stripe") {
-        submitLabel.textContent = "Opening Stripe...";
-        checkoutStatus.textContent = "Checking stock and preparing secure payment...";
-        const { data, error } = await db.functions.invoke("create-checkout-session", { body: {
-          token: checkoutToken
-        }});
-        if (error || !data?.url || !/^https:\/\/checkout\.stripe\.com\/c\/pay\/cs_test_/.test(data.url)) {
-          await refreshTestPortal();
-          throw new Error("Stripe checkout unavailable. Refresh test activity before retrying.");
-        }
-        checkoutStatus.textContent = "Payment pending. Redirecting to Stripe...";
-        location.assign(data.url);
-        redirecting = true;
-        return;
-      }
-      if (testPortal || form.get("payment") !== "cash_on_delivery") throw new Error("Checkout mode unavailable.");
+      if(form.get('payment')!=='cash_on_delivery')throw Error('Unsupported payment method.');
       const checkoutResult = await db.rpc("place_buyer_order", {
         p_contact_name: state.currentProfile?.full_name || form.get("name"),
         p_phone: form.get("phone"),
@@ -1878,7 +1637,6 @@
         p_delivery_method: form.get("delivery"),
         p_payment_method: form.get("payment"),
         p_checkout_token: checkoutToken,
-        ...(localBuyer ? { localFields } : {}),
       });
       if (checkoutResult.error) throw checkoutResult.error;
       const completedOrder = checkoutResult.data?.[0];
@@ -1907,7 +1665,6 @@
       dom.checkoutForm.setAttribute("aria-busy", String(redirecting));
       submitButton.disabled = redirecting || !state.cart.length;
       if (!redirecting) submitLabel.textContent = paymentLabel();
-      if (testPortal && document.querySelector("#payment-result[data-state=pending]")) closeCheckout();
     }
   }
 
@@ -1943,10 +1700,10 @@
     return method === "farm_pickup" ? "Farm Pickup" : method === "route_dispatch" ? "Route Dispatch" : orderStatusLabel(method);
   }
 
-  function paymentSummary(method, status) {
-    if (method === "stripe") return "Stripe · " + (status || "Verification pending").replaceAll("_", " ");
-    if (method === "cash_on_delivery" && status === "unpaid") return "Cash on Delivery · Unpaid";
-    return buyerPaymentLabel(method);
+  function paymentSummary(method,status){
+    const label=method==='stripe'?'Stripe '+String.fromCharCode(183)+' '+(status||'Verification pending').replaceAll('_',' ')
+      :method==='cash_on_delivery'&&status==='unpaid'?'Cash on Delivery '+String.fromCharCode(183)+' Unpaid':buyerPaymentLabel(method);
+    return state.selectedRole==='seller'&&db!==real?'TEST '+String.fromCharCode(183)+' '+label:label;
   }
 
   function buyerPaymentLabel(method = "") {
@@ -1978,9 +1735,10 @@
   function renderBuyerOrders() {
     if (!dom.ordersList) return;
     const counts = buyerOrderStatusCounts();
-    $("#buyer-orders-total").textContent = Object.values(counts).reduce((sum, value) => sum + value, 0);
-    $("#buyer-orders-active").textContent = [...buyerActiveGroups].reduce((sum, status) => sum + counts[status], 0);
-    $("#buyer-orders-completed").textContent = [...buyerSuccessfulGroups].reduce((sum, status) => sum + counts[status], 0);
+    const marketplace=state.buyerOrders.filter(order=>order.isTest!==true);
+    $("#buyer-orders-total").textContent=marketplace.length;
+    $("#buyer-orders-active").textContent=marketplace.filter(order=>buyerActiveGroups.has(buyerOrderStatusGroup(order.status))).length;
+    $("#buyer-orders-completed").textContent=marketplace.filter(order=>buyerSuccessfulGroups.has(buyerOrderStatusGroup(order.status))).length;
     renderBuyerOrderFilters();
     const orders = state.buyerOrderFilter === "all"
       ? state.buyerOrders
@@ -1999,12 +1757,12 @@
       const locations = [...new Set(farmRecords.map((farm) => farm.location).filter(Boolean))];
       const sellerLabel = farmNames.length > 1 ? `${farmNames[0]} +${farmNames.length - 1}` : farmNames[0] || "Local partner farm";
       return `<article class="buyer-order-card" data-order-id="${order.id}">
-        <div class="buyer-order-identity"><h3>Order #${escapeHtml(order.id.slice(0, 8).toUpperCase())}</h3><p><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/></svg>${new Date(order.created_at).toLocaleString()}</p><span class="buyer-order-status status-${escapeHtml(order.status)}">${escapeHtml(orderStatusLabel(order.status))}</span></div>
+        <div class="buyer-order-identity"><h3>Order #${escapeHtml(order.id.slice(0, 8).toUpperCase())}</h3><p><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/></svg>${new Date(order.created_at).toLocaleString()}</p><span class="buyer-order-status status-${escapeHtml(order.status)}">${escapeHtml(order.isTest?'TEST '+String.fromCharCode(183)+' '+String(order.paymentState||'record').replaceAll('_',' '):orderStatusLabel(order.status))}</span></div>
         <div class="buyer-order-preview"><div class="buyer-order-thumbs">${thumbnails || `<img src="${EMPTY_IMAGE}" alt="">`}${remaining > 0 ? `<i>+${remaining}<small>item${remaining === 1 ? "" : "s"}</small></i>` : ""}</div><div class="buyer-order-products-copy"><small>Products</small>${productLines || "<span>Order items unavailable</span>"}${remaining > 0 ? `<em>+ ${remaining} more item${remaining === 1 ? "" : "s"}</em>` : ""}</div></div>
         <div class="buyer-order-seller"><small>Seller</small><strong><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10h18L19 4H5l-2 6Zm2 0v10h14V10M9 20v-6h6v6"/></svg>${escapeHtml(sellerLabel)}</strong>${locations.length ? `<span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2"/></svg>${escapeHtml(locations[0])}</span>` : ""}</div>
-        <div class="buyer-order-total"><small>${escapeHtml(paymentSummary(order.payment_method, order.paymentState))}</small><strong>${formatMoney(order.total)}</strong><span>${orderItems.length} item${orderItems.length === 1 ? "" : "s"}</span></div>
+        <div class="buyer-order-total"><small>${escapeHtml(paymentSummary(order.payment_method, order.paymentState))}${order.isTest ? '<br><span>TEST MODE · No real fulfillment</span>' : ''}</small><strong>${formatMoney(order.total)}</strong><span>${orderItems.length} item${orderItems.length === 1 ? "" : "s"}</span></div>
         <div class="buyer-order-actions">
-        ${localBuyer && order.paymentState === "paid" && order.payment_method === "stripe" ? '<a href="/receipt/'+escapeHtml(order.id)+'" class="buyer-order-receipt-button"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 3h16v18l-4-2-4 2-4-2-4 2V3Z"/><path d="M8 7h8M8 11h8M8 15h4"/></svg><span>View Receipt</span></a>' : ""}
+        ${order.isTest === true && order.paymentState === "paid" && order.payment_method === "stripe" ? '<a href="/receipt/'+escapeHtml(order.id)+'" class="buyer-order-receipt-button"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 3h16v18l-4-2-4 2-4-2-4 2V3Z"/><path d="M8 7h8M8 11h8M8 15h4"/></svg><span>View Receipt</span></a>' : ""}
         <button class="buyer-order-details-button" type="button" data-buyer-order-details="${order.id}">View Details <span aria-hidden="true">→</span></button>
         </div>
       </article>`;
@@ -2037,7 +1795,7 @@
       const lineTotal = Number(item.line_total ?? Number(item.quantity) * Number(item.unit_price));
       return `<article class="buyer-order-detail-item"><div class="buyer-order-detail-product"><img src="${safeImageUrl(item.products?.image_url || EMPTY_IMAGE)}" alt="${escapeHtml(item.product_name)}"><div><strong>${escapeHtml(item.product_name)}</strong><small>${escapeHtml(farmName)}${farmLocation ? ` · ${escapeHtml(farmLocation)}` : ""}</small><span>${item.quantity} ${escapeHtml(item.unit || "kg")} × ${formatMoney(item.unit_price)}/${escapeHtml(item.unit || "kg")}</span></div><div class="buyer-order-detail-line-total"><span class="buyer-order-item-status status-${escapeHtml(status)}">${escapeHtml(orderStatusLabel(status))}</span><b>${formatMoney(lineTotal)}</b></div></div>${buyerOrderProgress(status, order.delivery_method)}</article>`;
     }).join("");
-    dom.buyerOrderDetailBody.innerHTML = `<section class="buyer-order-detail-overview"><div><small>Order Reference</small><strong>#${escapeHtml(order.id.slice(0, 8).toUpperCase())}</strong></div><div><small>Placed On</small><strong>${new Date(order.created_at).toLocaleString()}</strong></div><div><small>Status</small><span class="buyer-order-status status-${escapeHtml(order.status)}">${escapeHtml(orderStatusLabel(order.status))}</span></div></section>
+    dom.buyerOrderDetailBody.innerHTML = (order.isTest ? '<p>TEST MODE - No real funds collected. No real fulfillment.</p>' : '') + `<section class="buyer-order-detail-overview"><div><small>Order Reference</small><strong>#${escapeHtml(order.id.slice(0, 8).toUpperCase())}</strong></div><div><small>Placed On</small><strong>${new Date(order.created_at).toLocaleString()}</strong></div><div><small>Status</small><span class="buyer-order-status status-${escapeHtml(order.status)}">${escapeHtml(orderStatusLabel(order.status))}</span></div></section>
       <section class="buyer-order-detail-items"><h3>Purchased Products</h3>${items || '<p>Order items are unavailable.</p>'}</section>
       <section class="buyer-order-detail-meta"><div><small>Delivery Method</small><strong>${escapeHtml(buyerDeliveryLabel(order.delivery_method))}</strong></div><div><small>Payment Method</small><strong>${escapeHtml(buyerPaymentLabel(order.payment_method))}${order.paymentState ? " / " + escapeHtml(order.paymentState.replaceAll("_", " ")) : ""}</strong></div><div><small>Contact Name</small><strong>${escapeHtml(order.contact_name)}</strong></div><div><small>Contact Number</small><strong>${escapeHtml(order.phone)}</strong></div>${order.business_name ? `<div><small>Business Name</small><strong>${escapeHtml(order.business_name)}</strong></div>` : ""}${order.delivery_method === "route_dispatch" && order.delivery_address ? `<div><small>Delivery Address</small><strong>${escapeHtml(order.delivery_address)}</strong></div>` : ""}<div><small>Stored Subtotal</small><strong>${formatMoney(order.subtotal)}</strong></div><div class="total"><small>Stored Order Total</small><strong>${formatMoney(order.total)}</strong></div></section>`;
     buyerOrderDetailReturnFocus = document.activeElement;
@@ -2077,7 +1835,11 @@
       return;
     }
     // Keep a defensive ownership check in addition to the query predicate and RLS.
-    state.buyerOrders = (result.data || []).filter((order) => order.buyer_id === state.currentUser.id);
+    const payments=await buyerPayments.refresh();
+    const normal=(result.data||[]).filter(order=>order.buyer_id===state.currentUser.id);
+    const tests=(payments.orders||[]).filter(order=>order.buyer_id===state.currentUser.id&&order.isTest===true);
+    if(tests.some(order=>normal.some(existing=>existing.id===order.id))){dom.ordersList.textContent='Order reference conflict. Please contact support.';return;}
+    state.buyerOrders=[...normal,...tests].sort((a,b)=>new Date(b.created_at)-new Date(a.created_at));
     renderBuyerOrders();
   }
 
@@ -3433,7 +3195,7 @@
         "postgres_changes",
         { event: "*", schema: "public", table: "products" },
         async () => {
-          if (testPortal) return;
+          if (db!==real) return;
           await loadBuyerProducts();
           if (state.currentUser && state.selectedRole === "buyer") await loadBuyerCart();
           if (state.currentUser && state.selectedRole === "seller" && sellerInventoryModal.classList.contains("open")) await openInventoryAlerts();
@@ -3444,7 +3206,7 @@
 
   function subscribeToRealtimeOrders() {
     const refreshOrders = async () => {
-      if (testPortal || !state.currentUser) return;
+      if (!state.currentUser) return;
       if (state.selectedRole === "buyer") await loadBuyerOrders();
       if (state.selectedRole === "seller") {
         await Promise.all([loadSellerDashboard(), refreshPendingBadge()]);
@@ -3469,7 +3231,7 @@
       return false;
     }
 
-    db=await selectWorkspace(real,user); const profileResult = await db.from("profiles").select("full_name, phone, role").eq("id", user.id).single();
+    db=await selectAccountData(real,user); const profileResult = await db.from("profiles").select("full_name, phone, role").eq("id", user.id).single();
     if (profileResult.error) {
       showToast(`Unable to restore session: ${profileResult.error.message}`, 3500);
       if (currentPageKind() !== "landing") {
@@ -3482,8 +3244,7 @@
     state.currentUser = user;
     state.currentProfile = profileResult.data;
     state.selectedRole = profileResult.data.role;
-    if (await enterTestPortal()) return false;
-    if (localBuyer && currentPageKind() !== "landing") await db.checkReturn();
+    await configureAccountPayments();
     state.currentFarm = state.selectedRole === "seller"
       ? await ensureSellerFarm(user, profileResult.data)
       : null;
@@ -3493,6 +3254,7 @@
     await updateProfileDisplay();
     if (state.selectedRole === "buyer") {
       await Promise.all([loadBuyerProducts(), loadBuyerOrders(), loadBuyerCart()]);
+      if(currentPageKind()==='orders')await buyerPayments.recover(loadBuyerOrders);
 
     } else {
       await Promise.all([refreshPendingBadge(), loadSellerDashboard()]);
@@ -3520,7 +3282,7 @@
     subscribeToRealtimeOrders();
 
     window.setInterval(() => {
-      if (!testPortal && state.currentUser && state.selectedRole === "seller") {
+      if (state.currentUser && state.selectedRole === "seller") {
         refreshPendingBadge();
       }
     }, 30_000);

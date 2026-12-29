@@ -193,7 +193,7 @@
             <div class="buyer-orders-hero-art" aria-hidden="true"><i></i><i></i><b>Good Food<br>Brighter<br>Communities<em></em></b></div>
           </header>
           <section class="buyer-order-summary" aria-label="Order summary">
-            <article><span class="total"><svg viewBox="0 0 24 24"><path d="M6 8V6a6 6 0 0 1 12 0v2M4 8h16l-1 13H5L4 8Z"/></svg></span><div><small>Total Orders</small><strong id="buyer-orders-total">—</strong><em>All your orders</em></div></article>
+            <article><span class="total"><svg viewBox="0 0 24 24"><path d="M6 8V6a6 6 0 0 1 12 0v2M4 8h16l-1 13H5L4 8Z"/></svg></span><div><small>Marketplace Orders</small><strong id="buyer-orders-total">—</strong><em>Excludes TEST transactions</em></div></article>
             <article><span class="active"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v6l4 2"/></svg></span><div><small>Active Orders</small><strong id="buyer-orders-active">—</strong><em>Orders still being fulfilled</em></div></article>
             <article><span class="complete"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg></span><div><small>Completed Orders</small><strong id="buyer-orders-completed">—</strong><em>Successfully completed</em></div></article>
           </section>
@@ -300,7 +300,6 @@
           <button id="close-checkout" class="close-cart" type="button" aria-label="Close checkout">&times;</button>
         </header>
         <form id="checkout-form">
-          <p class="test-notice">TEST — No funds collected. No real fulfillment.</p>
           <div class="checkout-layout">
             <div class="checkout-details">
               <section class="checkout-form-section" aria-labelledby="checkout-contact-title">
@@ -324,7 +323,7 @@
                 <h3 id="checkout-payment-title"><span><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M7 15h3"/></svg></span>Payment Method</h3>
                 <div class="choice-row checkout-choice-row payment-cards" role="radiogroup" aria-labelledby="checkout-payment-title">
                   <label><input type="radio" name="payment" value="cash_on_delivery" checked><span class="choice-radio"></span><span class="choice-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="3"/></svg></span><span><strong>Cash on Delivery (COD)</strong><small>Pay when your order arrives.</small></span></label>
-                  <label hidden><input type="radio" name="payment" value="stripe" disabled><span class="choice-radio"></span><span class="choice-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M2 10h20M6 15h4"/></svg></span><span><strong>Online Payment — Stripe</strong><small>Secure card checkout</small><span class="card-marks">Powered by <b>Stripe</b><i>VISA</i><i>Mastercard</i></span></span></label>
+                  <label hidden><input type="radio" name="payment" value="stripe" disabled><span class="choice-radio"></span><span class="choice-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M2 10h20M6 15h4"/></svg></span><span><strong>Online Payment — Stripe</strong><small>TEST MODE · No real funds collected. No real fulfillment.</small><span class="card-marks">Powered by <b>Stripe</b><i>VISA</i><i>Mastercard</i></span></span></label>
                 </div>
               </section>
             </div>
@@ -349,6 +348,7 @@
     </section>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="js/supabase-config.js"></script>
-    <script src="js/app.js?v=20261103-41"></script>
+    <script src="js/buyer-payments.js"></script>
+    <script src="js/app.js?v=unified-checkout-1"></script>
   </body>
 </html>
