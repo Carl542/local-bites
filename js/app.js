@@ -1925,8 +1925,10 @@
         <div class="buyer-order-preview"><div class="buyer-order-thumbs">${thumbnails || `<img src="${EMPTY_IMAGE}" alt="">`}${remaining > 0 ? `<i>+${remaining}<small>item${remaining === 1 ? "" : "s"}</small></i>` : ""}</div><div class="buyer-order-products-copy"><small>Products</small>${productLines || "<span>Order items unavailable</span>"}${remaining > 0 ? `<em>+ ${remaining} more item${remaining === 1 ? "" : "s"}</em>` : ""}</div></div>
         <div class="buyer-order-seller"><small>Seller</small><strong><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10h18L19 4H5l-2 6Zm2 0v10h14V10M9 20v-6h6v6"/></svg>${escapeHtml(sellerLabel)}</strong>${locations.length ? `<span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2"/></svg>${escapeHtml(locations[0])}</span>` : ""}</div>
         <div class="buyer-order-total"><small>${escapeHtml(paymentSummary(order.payment_method, order.paymentState))}</small><strong>${formatMoney(order.total)}</strong><span>${orderItems.length} item${orderItems.length === 1 ? "" : "s"}</span></div>
-        ${localBuyer && order.paymentState === "paid" && order.payment_method === "stripe" ? '<a href="/receipt/'+escapeHtml(order.id)+'">View Receipt</a>' : ""}
+        <div class="buyer-order-actions">
+        ${localBuyer && order.paymentState === "paid" && order.payment_method === "stripe" ? '<a href="/receipt/'+escapeHtml(order.id)+'" class="buyer-order-receipt-button"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 3h16v18l-4-2-4 2-4-2-4 2V3Z"/><path d="M8 7h8M8 11h8M8 15h4"/></svg><span>View Receipt</span></a>' : ""}
         <button class="buyer-order-details-button" type="button" data-buyer-order-details="${order.id}">View Details <span aria-hidden="true">→</span></button>
+        </div>
       </article>`;
     }).join("");
   }
