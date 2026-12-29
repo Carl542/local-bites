@@ -209,7 +209,8 @@ export async function handle(kind, req) {
     }
     const result = kind === "checkout"
       ? await noSchemaCheckout(checkout,async()=>{
-          const quote=await rpc("unified_quote_state",{actor,token:body.token});
+          // Read RPC returns a typed quote, not the mutation envelope {ok:true}.
+          const quote=await database("/rest/v1/rpc/stripe_unified_quote_state",null,{payload:{actor,token:body.token}});
           if(!quote||quote.blocked)throw new HostedCheckoutError(quote?.pending?'pending_reconciliation':'checkout_changed','Review the current cart or pending payment in My Orders.',{definitive:!quote?.pending,reservation_created:quote?.pending===true});
           return quote;
         },s=>verifyPreviewAccount(s,env,check))(stripe,actor,body,origin)
