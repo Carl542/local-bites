@@ -27,7 +27,7 @@ nav a:first-child{color:white;background:#056532}button{margin:12px auto 0;borde
 a:hover,button:hover{text-decoration:underline}
 @media(max-width:450px){nav{flex-direction:column}nav>*{width:100%}dl{font-size:13px}.brand{font-size:19px}.row{gap:6px}}
 @media print{body{background:white}article{box-shadow:none;border:none}nav,button,.check{display:none}main{margin:10px auto}}
-</style></head><body><header><a class="brand" href="/pages/home.html" aria-label="LocalBites buyer dashboard"><svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true"><path fill="#108044" d="M4 23Q-1 3 29 3Q30 30 10 26L22 11Q11 18 4 30Z"/></svg>LocalBites</a><span class="badge">Stripe Sandbox</span></header>
+</style><link rel="stylesheet" href="/css/buyer-theme.css"><script src="/js/buyer-appearance.js" defer></script></head><body data-localbites-page="receipt"><header><a class="brand" href="/pages/home.html" aria-label="LocalBites buyer dashboard"><svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true"><path fill="#108044" d="M4 23Q-1 3 29 3Q30 30 10 26L22 11Q11 18 4 30Z"/></svg>LocalBites</a><span class="badge">Stripe Sandbox</span></header>
 <main><article><svg class="check" width="60" height="60" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 16l7 7L27 8" stroke="white" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
 <h1>${title}</h1><p>Order #${ref}</p>
 <section aria-label="Order summary">${bill.lines.map(i=>`<div class="item"><div class="row"><strong>${esc(i.product_name)}</strong><b>${money(Number.isSafeInteger(i.snapshot_minor)?i.snapshot_minor:i.cents*i.quantity)}</b></div><small>${esc(i.quantity)} ${esc(i.unit)} × ${money(i.cents)}</small></div>`).join('')}
@@ -47,5 +47,7 @@ try {
  const doc=new DOMParser().parseFromString(buyerReceipt(data,new URLSearchParams(location.search).get('success')==='1'),'text/html');
  document.head.replaceChildren(...doc.head.childNodes);
  document.body.replaceChildren(...doc.body.childNodes);
+ document.body.dataset.localbitesPage='receipt';
+ window.applyBuyerThemePreference?.();
  document.querySelector('button').onclick=()=>window.print();
 }catch{document.body.innerHTML='Receipt unavailable. <a href="/pages/orders.html">My Orders</a>'}

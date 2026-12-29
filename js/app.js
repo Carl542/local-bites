@@ -339,6 +339,17 @@
   }) : null;
 
 
+  // Reuse the proven Auth controller; Buyer and Seller entry permissions stay separate.
+  const buyerPage=["buyer","browse","orders"].includes(currentPageKind());
+  const canUseBuyerAccount=()=>state.currentProfile?.role==='buyer'&&state.selectedRole==='buyer'&&!!state.currentUser;
+  const buyerPasswordDialog=buyerPage ? createSellerPasswordDialog({
+    auth:real.auth,
+    createVerifier:()=>window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY,{auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false,storageKey:'localbites-password-check-'+crypto.randomUUID()}}),
+    canOpen:canUseBuyerAccount,
+    userId:()=>state.currentUser?.id
+  }) : null;
+  const buyerAppearance=buyerPage ? createBuyerAppearance({canOpen:canUseBuyerAccount,onThemeChange:dark=>setTheme(dark)}) : null;
+
   const sellerProductsModal = document.createElement("section");
   sellerProductsModal.className = "seller-products-modal";
   sellerProductsModal.setAttribute("role", "dialog");
@@ -528,6 +539,7 @@
     themeButton.textContent = darkMode ? "\u2600" : "\u263E";
     localStorage.setItem("localbites-dark", darkMode ? "1" : "0");
     if (sellerSettingsModal.classList.contains("open")) renderSellerSettings();
+    buyerAppearance?.sync();
   }
 
   function sellerSettingsStorageKey() {
@@ -744,6 +756,8 @@
 
   function closeAllModals() {
     sellerPasswordDialog?.close({force:true,restoreFocus:false});
+    buyerPasswordDialog?.close({force:true,restoreFocus:false});
+    buyerAppearance?.close({restoreFocus:false});
     [
       authModal,
       profileModal,
@@ -917,6 +931,7 @@
 
   function openProfilePasswordChange(event) {
     if(state.selectedRole==='seller'&&sellerPasswordDialog){sellerPasswordDialog.open(event.currentTarget);return}
+    if(state.selectedRole==='buyer'&&buyerPasswordDialog){buyerPasswordDialog.open(event.currentTarget);return}
     return sendProfilePasswordReset(event);
   }
 
@@ -2893,6 +2908,7 @@
       if (!action) return;
       setBuyerAccountMenu(false);
       if (action === "profile") openProfileEditor();
+      if (action === "settings") buyerAppearance?.open(buyerAccountButton);
       if (action === "logout") logout();
     });
     document.addEventListener("click", (event) => {

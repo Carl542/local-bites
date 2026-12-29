@@ -86,7 +86,15 @@
     await loadScript("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2");
     await loadScript("js/supabase-config.js");
     await loadScript("js/buyer-payments.js");
-    if(page==="seller")await loadScript("js/seller-password.js");
+    const buyerPage=["buyer","browse","orders"].includes(page);
+    if(buyerPage){
+      await new Promise((resolve,reject)=>{
+        const link=document.createElement("link");link.rel="stylesheet";link.href=new URL("css/buyer-theme.css",rootUrl).href;
+        link.onload=resolve;link.onerror=()=>reject(new Error("Unable to load Buyer appearance styles."));document.head.append(link);
+      });
+      await loadScript("js/buyer-appearance.js");
+    }
+    if(page==="seller"||buyerPage)await loadScript("js/seller-password.js");
     await loadScript("js/app.js?v=unified-checkout-1");
     portals.forEach(button => button.disabled = false);
   }
