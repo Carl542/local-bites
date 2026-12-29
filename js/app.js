@@ -1499,7 +1499,19 @@
   }
   configurePayments();
   const paymentLabel=()=>stripeInput.checked?'Proceed to Payment':'Place Order';
-  dom.checkoutForm.addEventListener('change',updatePaymentChoice);
+  function clearCheckoutDeliveryFeedback() {
+    dom.checkoutForm.querySelectorAll('[data-stripe-delivery-error]').forEach(control=>{
+      control.setCustomValidity('');
+      control.removeAttribute('aria-invalid');
+      delete control.dataset.stripeDeliveryError;
+    });
+    const status=document.getElementById('checkout-status');
+    if(status?.dataset.failure==='delivery'){
+      status.textContent='';status.className='checkout-status';delete status.dataset.failure;
+    }
+  }
+  dom.checkoutForm.addEventListener('input',clearCheckoutDeliveryFeedback);
+  dom.checkoutForm.addEventListener('change',()=>{clearCheckoutDeliveryFeedback();updatePaymentChoice();});
   window.addEventListener('pageshow',event=>{if(event.persisted&&dom.checkoutForm.querySelector('.place-order').disabled)location.reload()});
 
   let checkoutReturnFocus = null;
@@ -1550,6 +1562,7 @@
   }
 
   function openCheckout() {
+    clearCheckoutDeliveryFeedback();
     if (!state.cart.length) {
       showToast("Add a product before checking out");
       return;
@@ -1583,7 +1596,11 @@
     openModal(dom.checkoutModal);
     dom.checkoutModal.setAttribute("aria-hidden", "false");
     document.body.classList.add("checkout-open");
-    window.requestAnimationFrame(() => $("#close-checkout")?.focus());
+    window.requestAnimationFrame(() => {
+      dom.checkoutForm.scrollTop = 0;
+      dom.checkoutModal.scrollTop = 0;
+      $("#close-checkout")?.focus({ preventScroll: true });
+    });
   }
 
   async function submitCheckout(event) {
@@ -1659,6 +1676,18 @@
       const message = error.message || "Checkout failed. Your cart was not changed.";
       checkoutStatus.textContent = message;
       checkoutStatus.className = "checkout-status error";
+      if(error.deliveryValidation===true){
+        checkoutStatus.dataset.failure='delivery';
+        if(['phone','address','business_name','delivery'].includes(error.checkoutField)){
+          const control=dom.checkoutForm.querySelector('[name="'+error.checkoutField+'"]');
+          if(control){
+            control.dataset.stripeDeliveryError='true';
+            control.setAttribute('aria-invalid','true');
+            control.setCustomValidity(message);
+            control.reportValidity();
+          }
+        }
+      }
       showToast(message, 4500);
     } finally {
       checkoutBusy = redirecting;
