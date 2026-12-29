@@ -718,7 +718,7 @@
   async function logout() {
     document.getElementById("payment-result")?.remove();
     checkoutToken = null;
-    await db.auth.signOut(); db=real; localBuyer=false; configurePayments(false);
+    await db.auth.signOut(); setBuyerDemoMode(null); db=real; localBuyer=false; workspaceInfo=null; configurePayments(false);
     if (testPortal) { location.replace(appUrl("index.html")); return; }
     state.currentUser = null;
     state.currentProfile = null;
@@ -1480,19 +1480,36 @@
   let localBuyer = false;
   const stripeInput = dom.checkoutForm.querySelector('[value="stripe"]');
   const cashInput = dom.checkoutForm.querySelector('[value="cash_on_delivery"]');
+  let workspaceInfo = null;
+  let stripeAvailable = false;
+  let demoStarting = false;
+  const ordinaryBuyer = () => db === real && state.currentProfile?.role === 'buyer';
+  function updatePaymentChoice() {
+    const stripeSelected = stripeInput.checked;
+    const demoTransition = ordinaryBuyer() && stripeSelected;
+    const button = dom.checkoutForm.querySelector('.place-order');
+    button.type = demoTransition ? 'button' : 'submit';
+    dom.checkoutForm.classList.toggle('sandbox-explanation',localBuyer || demoTransition || (!stripeAvailable && state.currentProfile?.role==='buyer'));
+    dom.checkoutForm.querySelector('.test-notice').textContent = localBuyer
+      ? 'TEST MODE — No real funds collected. No real fulfillment. This separate Test cart uses synthetic products and inventory.'
+      : demoTransition
+        ? 'TEST MODE — No real funds collected. Stripe opens a separate Test catalog and cart. Your ordinary cart and selected products remain saved unchanged; they will not be copied or charged.'
+        : 'Stripe Sandbox is temporarily unavailable. Cash on Delivery remains available for your ordinary cart.';
+    if (!button.disabled) button.querySelector('span').textContent = demoTransition ? 'Open Sandbox Demo' : stripeSelected ? 'Proceed to Payment' : 'Place Order';
+  }
   function configurePayments(test) {
-    stripeInput.disabled = !(test || localBuyer);
-    stripeInput.closest("label").hidden = stripeInput.disabled;
-    dom.checkoutForm.classList.toggle("unified-preview", localBuyer && !test);
-    if (localBuyer && !test) {
-      stripeInput.closest("label").querySelector("small").textContent = "Stripe Sandbox · Test mode";
-      dom.checkoutForm.querySelector(".test-notice").textContent = "TEST — No funds collected. No real fulfillment.";
-    }
+    const buyer = state.currentProfile?.role === 'buyer';
+    stripeInput.disabled = !(test || (buyer && stripeAvailable));
+    stripeInput.closest('label').hidden = !buyer && !test;
+    dom.checkoutForm.classList.toggle('buyer-stripe-options',buyer && !test);
+    dom.checkoutForm.classList.toggle('unified-preview',localBuyer && !test);
+    stripeInput.closest('label').querySelector('small').textContent = localBuyer
+      ? 'Stripe Sandbox · Test mode' : 'Test mode ? Separate Sandbox cart';
     cashInput.disabled = test;
     cashInput.checked = !test;
     stripeInput.checked = test;
-    dom.checkoutForm.classList.toggle("test-checkout", test);
-    dom.checkoutForm.querySelector(".place-order span").textContent = test ? "Proceed to Secure Payment" : "Place Order";
+    dom.checkoutForm.classList.toggle('test-checkout',test);
+    updatePaymentChoice();
   }
   configurePayments(false);
 
@@ -1504,17 +1521,66 @@
   }
 
   async function enterTestPortal() {
-    // The protected profile projection has already checked membership via auth.uid().
     localBuyer = db!==real && state.currentProfile?.role === 'buyer';
     document.querySelector('#seller-image-drop').closest('label').style.display=db===real?'':'none';
-    const ready=localBuyer && await db.stripeReady();
+    const access=await real.rpc('lb_demo_workspace');
+    workspaceInfo=access.error ? null : access.data;
+    stripeAvailable=localBuyer ? await db.stripeReady()
+      : ordinaryBuyer() && workspaceInfo?.buyer_eligible===true && workspaceInfo?.self_service_available===true && (!workspaceInfo.member || !workspaceInfo.disabled);
     configurePayments(false);
-    if(!ready){
-      stripeInput.disabled=true;
-      stripeInput.closest('label').hidden=true;
-      dom.checkoutForm.classList.remove('unified-preview');
-    }
+    renderWorkspaceBanner();
     return false;
+  }
+
+  // Explicit consent precedes membership activation. Never copy or alter the ordinary cart.
+  const demoDialog=document.createElement('dialog');
+  demoDialog.id='sandbox-transition';
+  demoDialog.className='sandbox-transition';
+  demoDialog.setAttribute('aria-labelledby','sandbox-transition-title');
+  demoDialog.innerHTML='<h2 id="sandbox-transition-title">Open the Stripe Sandbox demo?</h2><p><strong>TEST MODE — No real funds collected. No real fulfillment.</strong></p><p>Your ordinary cart stays saved with exactly the same selected products. This opens a separate Test catalog and cart using synthetic inventory. Nothing in your ordinary cart will be copied or charged.</p><p id="sandbox-transition-status" role="status" aria-live="polite"></p><div><button type="button" id="sandbox-transition-close">Keep ordinary cart</button><button type="button" id="sandbox-transition-confirm">Open Sandbox Demo</button></div>';
+  document.body.append(demoDialog);
+  demoDialog.querySelector('#sandbox-transition-close').onclick=()=>demoDialog.close();
+  function openDemoTransition(){
+    if(!ordinaryBuyer() || !stripeAvailable || demoStarting)return;
+    demoDialog.querySelector('#sandbox-transition-status').textContent='';
+    demoDialog.showModal();
+  }
+  demoDialog.querySelector('#sandbox-transition-confirm').onclick=async()=>{
+    if(!ordinaryBuyer() || !stripeAvailable || demoStarting)return;
+    demoStarting=true;
+    const button=demoDialog.querySelector('#sandbox-transition-confirm');button.disabled=true;
+    try{
+      const result=await real.rpc('lb_start_buyer_demo',{acknowledge_test_mode:true});
+      if(result.error || result.data?.member!==true || result.data?.kind!=='buyer' || result.data?.disabled!==false)throw Error('Sandbox activation unavailable. Your ordinary cart has not changed.');
+      setBuyerDemoMode(state.currentUser.id);
+      location.assign(appUrl('pages/browse.html'));
+    }catch(error){demoDialog.querySelector('#sandbox-transition-status').textContent=error.message;demoStarting=false;button.disabled=false;}
+  };
+  function renderWorkspaceBanner(){
+    document.getElementById('buyer-workspace-banner')?.remove();
+    if(state.currentProfile?.role!=='buyer')return;
+    const banner=document.createElement('aside');banner.id='buyer-workspace-banner';banner.className='buyer-workspace-banner';
+    const text=document.createElement('span'),button=document.createElement('button');button.type='button';
+    if(localBuyer){
+      text.textContent='TEST MODE — No real funds collected. No real fulfillment. Separate Test catalog, cart and orders.';
+      if(workspaceInfo?.demo_only){
+        button.textContent='Return to ordinary shopping';
+        button.onclick=async()=>{
+          button.disabled=true;
+          const current=await real.rpc('lb_demo_workspace');
+          if(current.error || current.data?.has_pending){showToast('Resolve the pending test checkout in My Orders before leaving the Sandbox.',6500);button.disabled=false;return;}
+          setBuyerDemoMode(null);location.assign(appUrl('pages/browse.html'));
+        };
+      }
+    }else{
+      text.textContent=workspaceInfo?.has_pending ? 'A separate Sandbox checkout needs reconciliation. Your ordinary cart is unchanged.' : 'Stripe Sandbox uses a separate Test catalog and cart. Ordinary shopping and Cash on Delivery are unchanged.';
+      button.textContent=workspaceInfo?.has_pending?'Resume Sandbox checkout':'Explore Stripe Sandbox';
+      button.disabled=!stripeAvailable;
+      button.onclick=openDemoTransition;
+    }
+    banner.append(text);
+    if(button.textContent)banner.append(button);
+    document.querySelector('#buyer-app .buyer-topbar').after(banner);
   }
 
   async function refreshTestPortal() {
@@ -1584,12 +1650,12 @@
   let checkoutToken = null;
   let checkoutBusy = false;
   window.addEventListener("pageshow", event => { if (event.persisted && dom.checkoutForm.querySelector(".place-order").disabled) location.reload(); });
-  const paymentLabel = () => dom.checkoutForm.elements.payment.value === "stripe" ? (localBuyer ? "Proceed to Payment" : "Proceed to Secure Payment") : "Place Order";
-  dom.checkoutForm.addEventListener("change", () => {
-    if (!dom.checkoutForm.querySelector(".place-order").disabled) {
-      dom.checkoutForm.querySelector(".place-order span").textContent = paymentLabel();
-    }
+  const paymentLabel = () => dom.checkoutForm.elements.payment.value === 'stripe' ? (ordinaryBuyer() ? 'Open Sandbox Demo' : 'Proceed to Payment') : 'Place Order';
+  dom.checkoutForm.addEventListener('change', updatePaymentChoice);
+  dom.checkoutForm.querySelector('.place-order').addEventListener('click',event=>{
+    if(ordinaryBuyer() && stripeInput.checked){event.preventDefault();openDemoTransition();}
   });
+
 
 
   function renderPaymentResult(status, attempt) {
@@ -1724,6 +1790,7 @@
     dom.checkoutCard.classList.remove("success");
     dom.orderSuccess.classList.remove("show");
     renderCheckoutSummary();
+    updatePaymentChoice();
     syncCheckoutDeliveryFields();
     $("#checkout-status").textContent = "";
     checkoutToken = checkoutToken || crypto.randomUUID();
@@ -1748,6 +1815,7 @@
       return;
     }
 
+    if (ordinaryBuyer() && stripeInput.checked) { openDemoTransition(); return; }
     syncCheckoutDeliveryFields();
     if (!dom.checkoutForm.reportValidity() || dom.checkoutForm.querySelector(".place-order").disabled) return;
     const submitButton = $("button[type='submit']", dom.checkoutForm);

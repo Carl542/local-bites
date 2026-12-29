@@ -259,10 +259,27 @@ function previewClient(real) {
     channel:real.channel.bind(real), functions:real.functions};
 }
 
-// The allowlist is server-controlled. Never use self-editable metadata to grant a role.
+// This non-secret per-tab preference selects a workspace; only the RPC grants access.
+const LB_DEMO_MODE_KEY = 'localbites.sandbox-mode';
+function buyerDemoMode(userId) {
+  try { return sessionStorage.getItem(LB_DEMO_MODE_KEY) === userId; } catch { return false; }
+}
+function setBuyerDemoMode(userId) {
+  try {
+    if (userId) sessionStorage.setItem(LB_DEMO_MODE_KEY,userId);
+    else sessionStorage.removeItem(LB_DEMO_MODE_KEY);
+  } catch { throw Error('Allow session storage to enter the separate Sandbox workspace.'); }
+}
 async function selectWorkspace(real,user){
   const {data,error}=await real.rpc('lb_demo_workspace');
-  if(!error && data?.member===false && !user.app_metadata?.lb_preview_role)return real;
+  if(!error && data?.demo_only===true){
+    if(data.kind==='buyer' && data.disabled===false && data.buyer_eligible===true && buyerDemoMode(user.id)){
+      return previewClient(real);
+    }
+    setBuyerDemoMode(null);
+    return real;
+  }
+  if(!error && data?.member===false && !user.app_metadata?.lb_preview_role){setBuyerDemoMode(null);return real;}
   if(!error && data?.member===true && data.disabled===false && ['buyer','seller'].includes(data.kind)){
     return previewClient(real);
   }
