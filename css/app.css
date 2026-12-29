@@ -5500,3 +5500,28 @@ body.checkout-open .theme-toggle { display: none !important; }
 /* One buyer checkout: two payment choices, no shopping-mode UI. */
 #checkout-form.buyer-payment-options .payment-cards label:first-child {grid-column:auto;}
 .checkout-card .payment-cards label[hidden]{display:none!important}
+
+/* Seller password dialog: native top layer above the existing Profile modal. */
+.seller-password-dialog{position:fixed;inset:0;margin:auto;width:min(480px,calc(100vw - 32px));max-width:none;max-height:calc(100dvh - 32px);overflow-y:auto;overscroll-behavior:contain;padding:0;border:1px solid var(--line);border-radius:20px;background:#fff;color:var(--ink);font-family:'DM Sans',sans-serif;box-shadow:0 25px 75px #10201955;box-sizing:border-box}
+.seller-password-dialog::backdrop{background:#07150d73;backdrop-filter:blur(2px)}
+.seller-password-dialog>header{display:flex;align-items:flex-start;gap:16px;justify-content:space-between;padding:22px 22px 14px}
+.seller-password-dialog h2{margin:0 0 7px;font:800 23px/1.25 'Plus Jakarta Sans',sans-serif;color:var(--green)}
+.seller-password-dialog header p{margin:0;color:var(--muted);line-height:1.5;font-size:13px}
+.seller-password-dialog [data-password-close]{flex:0 0 36px;width:36px;height:36px;border:0;border-radius:50%;background:#eaf6ee;color:var(--green);font-size:25px;cursor:pointer}
+.seller-password-dialog form{padding:0 22px 22px;display:grid;gap:14px}
+.seller-password-dialog label{display:grid;gap:7px;font-weight:600;font-size:13px}
+.seller-password-input{display:flex;align-items:center;border:1px solid #d7e4da;border-radius:10px;min-width:0;background:#fff}
+.seller-password-input:focus-within{outline:2px solid #80be95;outline-offset:2px}
+.seller-password-input:has([aria-invalid=true]){border-color:#b52d29}
+.seller-password-input input{min-width:0;width:100%;border:0;background:transparent;outline:0;padding:12px;font:inherit;box-sizing:border-box}
+.seller-password-input button{display:grid;place-items:center;flex:0 0 44px;height:44px;border:0;background:transparent;color:var(--green);cursor:pointer;border-radius:8px}
+.seller-password-input svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8}
+.seller-password-hint{font-size:12px;color:var(--muted);line-height:1.5}
+#seller-password-status{margin:0;min-height:20px;font-size:13px;line-height:1.5;color:#b52d29}
+#seller-password-status.success{color:var(--green)}
+.seller-password-dialog footer{display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap}
+.seller-password-dialog footer button{min-height:44px;padding:10px 16px;border:1px solid var(--green);border-radius:10px;font:700 13px 'DM Sans',sans-serif;cursor:pointer;color:var(--green);background:#fff}
+.seller-password-dialog footer [type=submit]{background:var(--green);color:#fff}
+.seller-password-dialog button:focus-visible{outline:3px solid #80be95;outline-offset:2px}
+.seller-password-dialog button:disabled{opacity:.65;cursor:wait}
+@media(max-width:480px){.seller-password-dialog>header{padding:18px 16px 12px}.seller-password-dialog form{padding:0 16px 18px}.seller-password-dialog h2{font-size:21px}.seller-password-dialog footer button{flex:1}}

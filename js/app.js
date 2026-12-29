@@ -331,6 +331,13 @@
       </form>
     </div>`;
   document.body.appendChild(profileModal);
+  const sellerPasswordDialog = currentPageKind()==='seller' ? createSellerPasswordDialog({
+    auth:real.auth,
+    createVerifier:()=>window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY,{auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false,storageKey:'localbites-password-check-'+crypto.randomUUID()}}),
+    canOpen:()=>state.currentProfile?.role==='seller'&&state.selectedRole==='seller'&&!!state.currentUser,
+    userId:()=>state.currentUser?.id
+  }) : null;
+
 
   const sellerProductsModal = document.createElement("section");
   sellerProductsModal.className = "seller-products-modal";
@@ -736,6 +743,7 @@
   }
 
   function closeAllModals() {
+    sellerPasswordDialog?.close({force:true,restoreFocus:false});
     [
       authModal,
       profileModal,
@@ -905,6 +913,11 @@
         : section === "delivery" ? form.elements.business_name : form.elements.farm_name;
       window.setTimeout(() => first.focus(), 0);
     }
+  }
+
+  function openProfilePasswordChange(event) {
+    if(state.selectedRole==='seller'&&sellerPasswordDialog){sellerPasswordDialog.open(event.currentTarget);return}
+    return sendProfilePasswordReset(event);
   }
 
   async function sendProfilePasswordReset(event) {
@@ -2775,7 +2788,7 @@
       if (editButton) setProfileEditMode(editButton.dataset.profileEdit);
     });
     $(".profile-edit-cancel").addEventListener("click", openProfileEditor);
-    $(".profile-password-reset").addEventListener("click", sendProfilePasswordReset);
+    $(".profile-password-reset").addEventListener("click", openProfilePasswordChange);
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && profileModal.classList.contains("open")) closeProfileEditor();
     });
@@ -2795,7 +2808,7 @@
       const themeChoice = event.target.closest("[data-theme-choice]");
       if (themeChoice) setTheme(themeChoice.dataset.themeChoice === "dark");
     });
-    $(".seller-settings-password").addEventListener("click", sendProfilePasswordReset);
+    $(".seller-settings-password").addEventListener("click", openProfilePasswordChange);
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && sellerSettingsModal.classList.contains("open")) closeModal(sellerSettingsModal);
     });

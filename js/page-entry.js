@@ -86,6 +86,7 @@
     await loadScript("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2");
     await loadScript("js/supabase-config.js");
     await loadScript("js/buyer-payments.js");
+    if(page==="seller")await loadScript("js/seller-password.js");
     await loadScript("js/app.js?v=unified-checkout-1");
     portals.forEach(button => button.disabled = false);
   }
